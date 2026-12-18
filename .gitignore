@@ -1,4 +1,7 @@
 build/
+dist/
+dist-web/
+.nimi/local/
 deploy/
 lib/
 apps/docs/dist/
@@ -53,3 +56,6 @@ data/large/
 # development screenshots: never committed (the author, 2026-12-01)
 .scaffolds/**/shots/
 .scaffolds/struct/execution/foundations/references/
+
+**/.vite/
+

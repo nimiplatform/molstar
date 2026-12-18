@@ -1,0 +1,53 @@
+schema_version: 2
+app_id: io.github.nimiplatform.molstar
+profile: standalone
+manifest_role: submitted-input
+carriers:
+  - managed-web
+  - web
+locales:
+  en:
+    display_name: Mol* 3D Molecular Workbench
+    summary: GPU-accelerated WebGL 3D macromolecular viewer for PDB, mmCIF, AlphaFold, and ligand files, paired with a live Nimi AI Structural Biology Tutor and Nimi PC saved study notes and bookmarks.
+  zh:
+    display_name: Mol* 3D 分子结构工作台
+    summary: GPU 加速的 WebGL 3D 生物大分子可视化工作台，支持 PDB/mmCIF/AlphaFold 与本地分子文件拖入，并集成实时 Nimi AI 结构生物学导师与 Nimi PC 分子笔记书签存档。
+surface_tone: auto
+access_mode: guest-preview
+public_slug: molstar
+routing_mode: spa
+app_access:
+  - runtime.consume
+ai_slots:
+  - slot_id: scientist
+    capability_contract: text.generate
+    label: AI Structural Biology & Chemistry Tutor
+    description: Explains loaded 3D macromolecules, chains, ligands, active sites, and selected residues from live Mol* metadata; answers chemistry questions and generates study guides.
+    required: true
+remote_access:
+  mode: direct
+storage_policy:
+  kind: nimi-mediated-default
+build:
+  output_dir: dist/renderer
+  build_command: pnpm run build
+  test_command: pnpm run test:app
+  targets:
+    desktop-universal:
+      payload_path: dist/renderer
+      runtime_entry: payload/index.html
+      build_command: pnpm run build
+    web:
+      payload_path: dist-web
+      runtime_entry: payload/index.html
+      build_command: pnpm run build:web
+local_development:
+  electron:
+    renderer_origin: http://127.0.0.1:4413
+  web:
+    command: pnpm run dev:web
+    local_port: 4413
+metadata:
+  icon: assets/icon.png
+  homepage_url: https://github.com/nimiplatform/molstar
+  support_url: https://github.com/nimiplatform/molstar/issues

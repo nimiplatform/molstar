@@ -5,6 +5,10 @@
 
 # Mol*
 
+> **Nimi App Adaptation (`nimiplatform/molstar`, branch `nimi`):**
+> Adapted from upstream [`molstar/molstar`](https://github.com/molstar/molstar) (MIT License) at baseline commit `e6918d9ee9a7e165e648e7936cc1973113677c5a`.
+> Preserves Mol*'s full GPU-accelerated WebGL 3D molecular viewer (`apps/viewer`), local `.pdb`/`.cif`/`.bcif`/`.mol2`/`.sdf` drag-and-drop and RCSB/PDBe/AlphaFold DB fetching, representations, measurements, and screenshot export in instant `guest-preview` mode—while adding a Vite Nimi bundle (`vite.config.ts`, `index.html`, `src/nimi/`), `<nimi-shell>` integration, a collapsible **Nimi AI Structural Biology & Chemistry Tutor** (`scientist` slot), and **Nimi PC Saved Molecular Notes & Bookmarks** (`molstar/v1/notes.json`). See [`NIMI_APP.md`](./NIMI_APP.md) for user-facing documentation.
+
 The goal of **Mol\*** (_/'mol-star/_) is to provide a technology stack that serves as a basis for the next-generation
 data delivery and analysis tools for (not only) macromolecular structure data. Mol* development was jointly initiated by
 PDBe and RCSB PDB to combine and build on the strengths of [LiteMol](https://litemol.org) (developed by PDBe) and

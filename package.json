@@ -1,5 +1,6 @@
 {
   "name": "@molstar/workspace",
+  "version": "6.0.0-dev.0",
   "description": "A comprehensive macromolecular library.",
   "homepage": "https://github.com/molstar/molstar#readme",
   "repository": {
@@ -22,8 +23,13 @@
     "build:lib": "node scripts/workspace/version.mjs --write && tsc -b && node scripts/workspace/assets.mjs",
     "build:apps": "node scripts/esbuild/app.mjs --all --prd",
     "build:distribution": "node scripts/distribution.mjs",
-    "build": "pnpm build:lib && pnpm build:apps && pnpm build:distribution",
-    "build:workspace": "pnpm build",
+    "build": "vite build",
+    "build:web": "vite build --mode web",
+    "build:workspace": "pnpm build:lib && pnpm build:apps && pnpm build:distribution",
+    "test:app": "vitest run src/nimi apps/viewer",
+    "check": "nimi-app check",
+    "sync": "nimi-app sync",
+    "pack": "nimi-app pack",
     "clean": "node scripts/clean.js --all",
     "clean:build": "node scripts/clean.js --build",
     "clean:lib": "node scripts/clean.js --lib",
@@ -37,7 +43,11 @@
     "dev:apps": "node scripts/esbuild/app.mjs --dev --kind app",
     "dev:examples": "node scripts/esbuild/app.mjs --dev --kind example",
     "dev:visual-tests": "node scripts/esbuild/visual-tests.mjs",
-    "dev": "node scripts/esbuild/app.mjs --all --dev",
+    "dev:molstar": "node scripts/esbuild/app.mjs --all --dev",
+    "dev": "nimi-app dev --shell electron",
+    "dev:shell": "nimi-app dev",
+    "dev:web": "vite --host 127.0.0.1 --port 4413 --strictPort",
+    "dev:renderer": "vite --host 127.0.0.1 --port 4413 --strictPort",
     "native:install": "node scripts/native.mjs install",
     "native:run": "node scripts/native.mjs run",
     "test:native": "node scripts/native.mjs test",
@@ -112,7 +122,21 @@
     "Zuolin Cheng"
   ],
   "license": "MIT",
+  "dependencies": {
+    "@molstar/core": "workspace:*",
+    "@molstar/model": "workspace:*",
+    "@molstar/model-archive-extension": "workspace:*",
+    "@molstar/plugin": "workspace:*",
+    "@molstar/plugin-ui": "workspace:*",
+    "@molstar/viewer": "workspace:*",
+    "@nimiplatform/app-shell": "^0.26.0",
+    "@nimiplatform/sdk": "^0.26.0",
+    "react": "catalog:",
+    "react-dom": "catalog:"
+  },
   "devDependencies": {
+    "@nimiplatform/app-tools": "^0.17.0",
+    "@nimiplatform/nimi-coding": "^0.7.1",
     "@molstar/test-harness": "workspace:*",
     "@types/argparse": "catalog:",
     "@types/benchmark": "catalog:",
@@ -151,8 +175,6 @@
     "vite": "catalog:",
     "jsdom": "catalog:",
     "jpeg-js": "catalog:",
-    "react": "catalog:",
-    "react-dom": "catalog:",
     "sass": "catalog:",
     "simple-git": "catalog:",
     "tsc-alias": "catalog:",
@@ -168,5 +190,5 @@
   },
   "private": true,
   "type": "module",
-  "packageManager": "pnpm@12.15.0"
+  "packageManager": "pnpm@10.34.9"
 }

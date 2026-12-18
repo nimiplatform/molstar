@@ -82,7 +82,7 @@ catalog:
   '@storybook/web-components-vite': '10.6.5'
   '@storybook/addon-docs': '10.6.5'
   '@storybook/addon-a11y': '10.6.5'
-  'vite': '8.3.5'
+  'vite': '8.4.4'
   # The documentation site (apps/docs): Astro with the Starlight docs theme, and KaTeX for the equations.
   'astro': '7.4.5'
   '@astrojs/markdown-remark': '7.3.5'
@@ -112,15 +112,16 @@ overrides:
   'source-map-js': '^1.2.2'
   '@types/express-serve-static-core': '5.1.2'
   '@types/node': '22.20.1'
+  '@nimiplatform/app-shell': 'file:../../../nimi/.local/tarballs/nimiplatform-app-shell-0.26.0.tgz'
+  '@nimiplatform/app-tools': 'file:../../../nimi/.local/tarballs/nimiplatform-app-tools-0.17.0.tgz'
 
 # Native optional peers are installed explicitly, never by workspace setup.
 autoInstallPeers: false
 
-allowBuilds:
-  esbuild: true
-  sass-embedded: true
-  unrs-resolver: true
-  # Watcher uses platform packages; no source build is needed.
-  '@parcel/watcher': false
-  # Disable install-time telemetry.
-  '@scarf/scarf': false
+onlyBuiltDependencies:
+  - esbuild
+  - sass-embedded
+  - unrs-resolver
+ignoredBuiltDependencies:
+  - '@parcel/watcher'
+  - '@scarf/scarf'

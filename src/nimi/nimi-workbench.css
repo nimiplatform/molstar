@@ -1,0 +1,571 @@
+/* Mol* 3D Molecular Workbench — Nimi AI Structural Tutor & Saved Notes Overlay */
+
+.nimi-molstar-root {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Inter', Roboto, Helvetica, Arial, sans-serif;
+  color: #16222c;
+  z-index: 200;
+}
+
+.nimi-molstar-launcher {
+  position: fixed;
+  right: 14px;
+  bottom: 14px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  pointer-events: auto;
+  z-index: 210;
+}
+
+.nimi-molstar-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(18, 122, 160, 0.34);
+  background: rgba(255, 255, 255, 0.96);
+  color: #12485f;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  box-shadow:
+    0 4px 14px rgba(15, 35, 52, 0.14),
+    0 1px 2px rgba(15, 35, 52, 0.08);
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    transform 120ms ease,
+    box-shadow 140ms ease;
+}
+
+.nimi-molstar-pill:hover {
+  background: #f0f9fc;
+  border-color: rgba(18, 122, 160, 0.6);
+  transform: translateY(-1px);
+  box-shadow: 0 6px 18px rgba(15, 35, 52, 0.18);
+}
+
+.nimi-molstar-pill:focus-visible {
+  outline: 2px solid #127aa0;
+  outline-offset: 2px;
+}
+
+.nimi-molstar-pill-primary {
+  background: linear-gradient(135deg, #127aa0 0%, #0f6282 100%);
+  border-color: #0d5875;
+  color: #ffffff;
+}
+
+.nimi-molstar-pill-primary:hover {
+  background: linear-gradient(135deg, #148ab5 0%, #116f93 100%);
+  border-color: #0f6282;
+  color: #ffffff;
+}
+
+.nimi-molstar-drawer {
+  position: fixed;
+  top: 12px;
+  right: 12px;
+  bottom: 12px;
+  width: min(420px, calc(100vw - 24px));
+  display: flex;
+  flex-direction: column;
+  pointer-events: auto;
+  background: rgba(252, 253, 254, 0.98);
+  border: 1px solid rgba(20, 56, 76, 0.16);
+  border-radius: 14px;
+  box-shadow:
+    0 18px 48px rgba(12, 31, 46, 0.22),
+    0 2px 8px rgba(12, 31, 46, 0.1);
+  overflow: hidden;
+  z-index: 220;
+  backdrop-filter: blur(10px);
+}
+
+.nimi-molstar-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 14px 10px;
+  border-bottom: 1px solid rgba(20, 56, 76, 0.1);
+  background: linear-gradient(180deg, #f3f9fc 0%, #fafcfd 100%);
+}
+
+.nimi-molstar-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.nimi-molstar-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: #103344;
+  line-height: 1.25;
+}
+
+.nimi-molstar-subtitle {
+  font-size: 11.5px;
+  color: #4f6b7c;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nimi-molstar-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #4a6575;
+  font-size: 16px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.nimi-molstar-icon-btn:hover {
+  background: rgba(18, 122, 160, 0.1);
+  color: #0e4a62;
+}
+
+.nimi-molstar-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 8px 12px;
+  border-bottom: 1px solid rgba(20, 56, 76, 0.08);
+  background: #f8fbfd;
+}
+
+.nimi-molstar-tab {
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #4a6475;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 120ms ease;
+}
+
+.nimi-molstar-tab:hover {
+  background: rgba(18, 122, 160, 0.08);
+  color: #104960;
+}
+
+.nimi-molstar-tab.is-active {
+  background: #ffffff;
+  color: #0f5f7d;
+  border-color: rgba(18, 122, 160, 0.24);
+  box-shadow: 0 1px 3px rgba(15, 35, 52, 0.08);
+}
+
+.nimi-molstar-context-bar {
+  padding: 10px 14px;
+  border-bottom: 1px solid rgba(20, 56, 76, 0.09);
+  background: #ffffff;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nimi-molstar-context-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.nimi-molstar-context-id {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #12485f;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nimi-molstar-context-title {
+  font-size: 11.5px;
+  color: #4c6474;
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.nimi-molstar-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.nimi-molstar-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: #edf5f8;
+  color: #1d5168;
+  border: 1px solid rgba(18, 122, 160, 0.15);
+}
+
+.nimi-molstar-badge.is-ligand {
+  background: #fff6e6;
+  color: #8a5200;
+  border-color: rgba(186, 118, 16, 0.22);
+}
+
+.nimi-molstar-badge.is-selection {
+  background: #eaf7ee;
+  color: #16643a;
+  border-color: rgba(24, 134, 74, 0.24);
+}
+
+.nimi-molstar-starters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.nimi-molstar-starter-btn {
+  padding: 4px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(18, 122, 160, 0.24);
+  background: #f4fafd;
+  color: #105570;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.nimi-molstar-starter-btn:hover {
+  background: #e3f3fa;
+  border-color: rgba(18, 122, 160, 0.45);
+}
+
+.nimi-molstar-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 14px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.nimi-molstar-slot-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  background: #f4f8fa;
+  border: 1px solid rgba(20, 56, 76, 0.08);
+}
+
+.nimi-molstar-slot-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #486475;
+}
+
+.nimi-molstar-actions-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.nimi-molstar-action-btn {
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(18, 122, 160, 0.24);
+  background: #ffffff;
+  color: #114c64;
+  font-size: 12px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  transition: all 120ms ease;
+}
+
+.nimi-molstar-action-btn:hover:not(:disabled) {
+  background: #eef8fc;
+  border-color: #127aa0;
+}
+
+.nimi-molstar-action-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.nimi-molstar-form {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.nimi-molstar-input,
+.nimi-molstar-textarea {
+  width: 100%;
+  border-radius: 8px;
+  border: 1px solid rgba(20, 56, 76, 0.22);
+  background: #ffffff;
+  color: #16222c;
+  font-family: inherit;
+  font-size: 12.5px;
+  line-height: 1.45;
+  padding: 8px 10px;
+  resize: vertical;
+}
+
+.nimi-molstar-input:focus,
+.nimi-molstar-textarea:focus {
+  outline: none;
+  border-color: #127aa0;
+  box-shadow: 0 0 0 2px rgba(18, 122, 160, 0.16);
+}
+
+.nimi-molstar-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.nimi-molstar-row-spread {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.nimi-molstar-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 1px solid rgba(20, 56, 76, 0.2);
+  background: #ffffff;
+  color: #163b4e;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 120ms ease;
+}
+
+.nimi-molstar-btn:hover:not(:disabled) {
+  background: #f0f7fa;
+  border-color: rgba(18, 122, 160, 0.45);
+}
+
+.nimi-molstar-btn:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+
+.nimi-molstar-btn-primary {
+  background: #127aa0;
+  border-color: #0f6889;
+  color: #ffffff;
+}
+
+.nimi-molstar-btn-primary:hover:not(:disabled) {
+  background: #0f698a;
+  border-color: #0d5b78;
+  color: #ffffff;
+}
+
+.nimi-molstar-btn-danger {
+  background: #fff3f2;
+  border-color: rgba(196, 48, 48, 0.34);
+  color: #a62424;
+}
+
+.nimi-molstar-btn-danger:hover:not(:disabled) {
+  background: #ffe3e1;
+  border-color: rgba(196, 48, 48, 0.56);
+}
+
+.nimi-molstar-btn-xs {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11px;
+  border-radius: 6px;
+}
+
+.nimi-molstar-notice {
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.4;
+  background: #edf6fa;
+  border: 1px solid rgba(18, 122, 160, 0.22);
+  color: #12485f;
+}
+
+.nimi-molstar-notice.is-warn {
+  background: #fff7e6;
+  border-color: rgba(194, 120, 12, 0.32);
+  color: #7d4a00;
+}
+
+.nimi-molstar-notice.is-error {
+  background: #fff2f2;
+  border-color: rgba(194, 42, 42, 0.32);
+  color: #9e1f1f;
+}
+
+.nimi-molstar-output-card {
+  border: 1px solid rgba(20, 56, 76, 0.13);
+  border-radius: 10px;
+  background: #ffffff;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.nimi-molstar-output-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 7px 10px;
+  background: #f5f9fb;
+  border-bottom: 1px solid rgba(20, 56, 76, 0.08);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #2f5568;
+}
+
+.nimi-molstar-markdown {
+  padding: 10px 12px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: #1c2c38;
+  word-break: break-word;
+}
+
+.nimi-molstar-markdown h1,
+.nimi-molstar-markdown h2,
+.nimi-molstar-markdown h3,
+.nimi-molstar-markdown h4 {
+  margin: 10px 0 5px;
+  color: #0e3c50;
+  line-height: 1.3;
+}
+
+.nimi-molstar-markdown h1 {
+  font-size: 14.5px;
+}
+
+.nimi-molstar-markdown h2 {
+  font-size: 13.5px;
+}
+
+.nimi-molstar-markdown h3 {
+  font-size: 12.8px;
+}
+
+.nimi-molstar-markdown p {
+  margin: 0 0 8px;
+}
+
+.nimi-molstar-markdown ul,
+.nimi-molstar-markdown ol {
+  margin: 0 0 8px 18px;
+}
+
+.nimi-molstar-markdown li {
+  margin-bottom: 3px;
+}
+
+.nimi-molstar-markdown code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: #eef4f7;
+  color: #0f4e68;
+}
+
+.nimi-molstar-markdown pre {
+  margin: 6px 0 10px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: #f2f6f8;
+  overflow-x: auto;
+}
+
+.nimi-molstar-markdown pre code {
+  padding: 0;
+  background: transparent;
+}
+
+.nimi-molstar-notes-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nimi-molstar-note-card {
+  border: 1px solid rgba(20, 56, 76, 0.13);
+  border-radius: 10px;
+  background: #ffffff;
+  padding: 10px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.nimi-molstar-note-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: #103b4f;
+}
+
+.nimi-molstar-note-meta {
+  font-size: 11px;
+  color: #5a7484;
+}
+
+.nimi-molstar-note-preview {
+  font-size: 12px;
+  color: #304553;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  max-height: 92px;
+  overflow: hidden;
+}
+
+.nimi-molstar-empty {
+  padding: 16px 12px;
+  text-align: center;
+  border: 1px dashed rgba(20, 56, 76, 0.2);
+  border-radius: 10px;
+  color: #536e7f;
+  font-size: 12px;
+  line-height: 1.45;
+}
