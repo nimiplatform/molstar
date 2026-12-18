@@ -1,4 +1,5 @@
 import type { NimiAppScope } from '@nimiplatform/app-shell';
+import { isNimiStorageNotFoundError } from '@nimiplatform/sdk/app';
 import type { NimiJsonObject } from '@nimiplatform/sdk/contracts';
 import {
   getPassiveNimiScope,
@@ -56,11 +57,6 @@ export type DeleteNoteResult =
   | { readonly status: 'deleted'; readonly items: readonly MolecularNoteEntry[] }
   | { readonly status: 'connection-required'; readonly reason: string };
 
-export type ImportGuestNotesResult =
-  | { readonly status: 'imported'; readonly importedCount: number; readonly items: readonly MolecularNoteEntry[] }
-  | { readonly status: 'empty' }
-  | { readonly status: 'connection-required'; readonly reason: string };
-
 type JsonStorageClient = Pick<NimiAppScope['client']['storage'], 'readJson' | 'writeJson' | 'removeJson'>;
 
 interface CachedNotesState {
@@ -70,28 +66,17 @@ interface CachedNotesState {
 }
 
 let cachedState: CachedNotesState | null = null;
-const dismissedGuestImportViewKeys = new Set<string>();
 
 onNimiSessionCleared(() => {
   cachedState = null;
-  dismissedGuestImportViewKeys.clear();
 });
 
 export function clearNotesCache(): void {
   cachedState = null;
-  dismissedGuestImportViewKeys.clear();
 }
 
 export function getCachedNimiNotes(): readonly MolecularNoteEntry[] {
   return cachedState?.items ?? [];
-}
-
-export function isGuestImportPromptDismissed(viewKey: string | null): boolean {
-  return Boolean(viewKey && dismissedGuestImportViewKeys.has(viewKey));
-}
-
-export function dismissGuestImportPrompt(viewKey: string | null): void {
-  if (viewKey) dismissedGuestImportViewKeys.add(viewKey);
 }
 
 function sanitizeSourceKind(value: unknown): BookmarkSourceKind {
@@ -172,30 +157,13 @@ function serializeNotesDocument(doc: MolecularNotesDocument): NimiJsonObject {
   };
 }
 
-function isNotFoundError(error: unknown): boolean {
-  if (!error || typeof error !== 'object') return false;
-  const record = error as { code?: unknown; reasonCode?: unknown; status?: unknown; message?: unknown };
-  const code = typeof record.code === 'string' ? record.code : '';
-  const reasonCode = typeof record.reasonCode === 'string' ? record.reasonCode : '';
-  const message = typeof record.message === 'string' ? record.message : '';
-  const combined = `${code} ${reasonCode} ${message}`.toLowerCase();
-  return (
-    record.status === 404 ||
-    combined.includes('not-found') ||
-    combined.includes('not_found') ||
-    combined.includes('not found') ||
-    combined.includes('enoent') ||
-    combined.includes('missing')
-  );
-}
-
 async function readNotesDoc(storage: JsonStorageClient): Promise<MolecularNotesDocument | null> {
   try {
     const doc = await storage.readJson(NOTES_STORAGE_PATH);
     if (!doc || doc.value === null || doc.value === undefined) return null;
     return parseNotesDocument(doc.value);
   } catch (error) {
-    if (isNotFoundError(error)) return null;
+    if (isNimiStorageNotFoundError(error)) return null;
     throw error;
   }
 }
@@ -297,7 +265,6 @@ export async function listNimiNotesPassive(): Promise<{
 }> {
   const scope = getPassiveNimiScope();
   if (!scope) {
-    cachedState = null;
     return { connected: false, viewKey: null, items: [] };
   }
 
@@ -426,44 +393,4 @@ export async function deleteNoteFromNimiPc(id: string): Promise<DeleteNoteResult
 
   const savedItems = await writeVerifiedNotesDoc(scope, nextItems, currentDoc?.revision ?? 0);
   return { status: 'deleted', items: savedItems };
-}
-
-/**
- * Explicit user-initiated import of guest local notes into Nimi PC `molstar/v1/notes.json`.
- * Never called automatically on connect; clears guest `localStorage` ONLY after confirmed write.
- */
-export async function importGuestNotesToNimiPc(): Promise<ImportGuestNotesResult> {
-  const guestItems = readGuestNotes();
-  if (guestItems.length === 0) return { status: 'empty' };
-
-  const guard = await guardNimiRuntime({
-    feature: 'Import Guest Notes to Nimi PC',
-    action: 'storage',
-  });
-  if (!guard.ok) {
-    if (isNimiConnectionRequiredResult(guard)) {
-      return { status: 'connection-required', reason: guard.reason };
-    }
-    throw new Error('Unable to import guest notes to Nimi PC.');
-  }
-
-  const scope = guard.scope;
-  if (scope.signal.aborted) {
-    return { status: 'connection-required', reason: 'disconnected' };
-  }
-
-  const currentDoc = await readNotesDoc(scope.client.storage);
-  const existingItems = currentDoc?.items ?? [];
-  const existingIds = new Set(existingItems.map((item) => item.id));
-  const merged = [...existingItems];
-
-  for (const guest of guestItems) {
-    const id = existingIds.has(guest.id) ? makeNoteId(guest.entryId, guest.title) : guest.id;
-    existingIds.add(id);
-    merged.push({ ...guest, id });
-  }
-
-  const savedItems = await writeVerifiedNotesDoc(scope, merged, currentDoc?.revision ?? 0);
-  clearGuestNotes();
-  return { status: 'imported', importedCount: guestItems.length, items: savedItems };
 }

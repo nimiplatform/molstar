@@ -1,6 +1,7 @@
 import {
   getNimiShell,
   isNimiConnectionRequiredResult,
+  isNimiSlotReady,
   NIMI_CONNECTION_REQUIRED_REASON_CODE,
   requireNimiRuntime,
   waitForNimiShell,
@@ -10,10 +11,12 @@ import {
   type NimiRequireRuntimeOptions,
   type NimiRequireRuntimeReason,
   type NimiRequireRuntimeResult,
+  type NimiScopeChangeReason,
   type NimiShellElement,
+  type NimiShellSlotState,
 } from '@nimiplatform/app-shell';
 
-export { isNimiConnectionRequiredResult, NIMI_CONNECTION_REQUIRED_REASON_CODE };
+export { isNimiConnectionRequiredResult, isNimiSlotReady, NIMI_CONNECTION_REQUIRED_REASON_CODE };
 
 export const SCIENTIST_SLOT_ID = 'scientist';
 
@@ -23,6 +26,7 @@ export interface NimiSlotSummary {
   readonly modelName: string;
   readonly source: string;
   readonly posture: string;
+  readonly ready: boolean;
 }
 
 export interface NimiSessionState {
@@ -31,6 +35,7 @@ export interface NimiSessionState {
   readonly viewKey: string | null;
   readonly accountLabel: string | null;
   readonly scientistSlot: NimiSlotSummary | null;
+  readonly scientistSlotReady: boolean;
 }
 
 type SessionListener = (state: NimiSessionState) => void;
@@ -52,6 +57,7 @@ let sessionState: NimiSessionState = {
   viewKey: null,
   accountLabel: null,
   scientistSlot: null,
+  scientistSlotReady: false,
 };
 
 export function isNimiRuntimeBuild(): boolean {
@@ -185,15 +191,47 @@ function notifyCleared(reason: string): void {
   }
 }
 
-function readScientistSlot(shell: NimiShellElement | null): NimiSlotSummary | null {
-  if (!shell || typeof shell.getSlotState !== 'function') return null;
-  const state = shell.getSlotState(SCIENTIST_SLOT_ID);
+function summarizeSlot(state: NimiShellSlotState | null | undefined): NimiSlotSummary | null {
   if (!state) return null;
   return {
     modelName: state.modelName,
     source: state.source,
     posture: state.posture,
+    ready: isNimiSlotReady(state),
   };
+}
+
+function readScientistSlot(shell: NimiShellElement | null): NimiSlotSummary | null {
+  if (!shell || typeof shell.getSlotState !== 'function') return null;
+  return summarizeSlot(shell.getSlotState(SCIENTIST_SLOT_ID));
+}
+
+export function isScientistSlotReady(shell?: NimiShellElement | null): boolean {
+  const target = shell ?? attachedShell ?? (typeof document !== 'undefined' ? getNimiShell() : null);
+  if (!target || typeof target.getSlotState !== 'function') return false;
+  return isNimiSlotReady(target.getSlotState(SCIENTIST_SLOT_ID));
+}
+
+/**
+ * Determines whether a `nimi:scope-change` event with `scope === null` represents an explicit
+ * session end (sign-out, revocation, or non-retained manual disconnect) that must purge private
+ * Nimi PC caches, versus a transient disconnect where workspace state and retained notes stay intact.
+ */
+export function shouldClearOnScopeLoss(detail?: {
+  readonly retained?: boolean;
+  readonly reason?: NimiScopeChangeReason | string;
+}): boolean {
+  if (!detail) return false;
+  if (detail.reason === 'signed-out' || detail.reason === 'revoked') {
+    return true;
+  }
+  if (detail.reason === 'manual-disconnect') {
+    return detail.retained !== true;
+  }
+  if (detail.retained === true || detail.reason === 'transient-disconnect') {
+    return false;
+  }
+  return detail.retained === false;
 }
 
 function resolveAccountLabel(snapshot: NimiAppSessionSnapshot | undefined): string | null {
@@ -215,12 +253,14 @@ function syncFromShell(shell: NimiShellElement): void {
 
   activeScope = scope;
   activeViewKey = nextViewKey;
+  const scientistSlot = readScientistSlot(shell);
   emitState({
     nimiMode: isNimiRuntimeBuild(),
     connected: Boolean(scope),
     viewKey: nextViewKey,
     accountLabel: scope ? (resolveAccountLabel(shell.snapshot) ?? 'Nimi PC') : null,
-    scientistSlot: readScientistSlot(shell),
+    scientistSlot,
+    scientistSlotReady: Boolean(scientistSlot?.ready),
   });
 }
 
@@ -229,37 +269,64 @@ export function attachNimiShell(shell: NimiShellElement): void {
   attachedShell = shell;
   syncFromShell(shell);
 
-  shell.addEventListener('nimi:slot-change', () => {
-    emitState({ ...sessionState, scientistSlot: readScientistSlot(shell) });
+  shell.addEventListener('nimi:slot-change', (event) => {
+    const detailSlot =
+      event.detail?.slotId === SCIENTIST_SLOT_ID && event.detail.slot ? summarizeSlot(event.detail.slot) : null;
+    const scientistSlot = readScientistSlot(shell) ?? detailSlot;
+    emitState({
+      ...sessionState,
+      scientistSlot,
+      scientistSlotReady: Boolean(scientistSlot?.ready),
+    });
   });
 
   shell.addEventListener('nimi:scope-change', (event) => {
-    const nextScope = event.detail.scope;
+    const detail = event.detail;
+    const nextScope = detail?.scope ?? null;
     const prevViewKey = activeViewKey;
+
     if (!nextScope || nextScope.signal.aborted) {
       activeScope = null;
-      activeViewKey = null;
-      notifyCleared('Nimi session disconnected');
+      if (shouldClearOnScopeLoss(detail)) {
+        activeViewKey = null;
+        notifyCleared(
+          detail?.reason === 'revoked'
+            ? 'Nimi session revoked'
+            : detail?.reason === 'manual-disconnect'
+              ? 'Nimi PC disconnected'
+              : 'Nimi session signed out',
+        );
+      } else {
+        if (typeof detail?.viewKey === 'string' && detail.viewKey) {
+          activeViewKey = detail.viewKey;
+        }
+        abortAllActiveNimiOperations('Nimi session transiently disconnected');
+      }
+      const scientistSlot = readScientistSlot(shell);
       emitState({
         nimiMode: isNimiRuntimeBuild(),
         connected: false,
-        viewKey: null,
+        viewKey: activeViewKey,
         accountLabel: null,
-        scientistSlot: readScientistSlot(shell),
+        scientistSlot,
+        scientistSlotReady: Boolean(scientistSlot?.ready),
       });
       return;
     }
+
     if (prevViewKey !== null && prevViewKey !== nextScope.viewKey) {
       notifyCleared('Nimi account switched');
     }
     activeScope = nextScope;
     activeViewKey = nextScope.viewKey;
+    const scientistSlot = readScientistSlot(shell);
     emitState({
       nimiMode: isNimiRuntimeBuild(),
       connected: true,
       viewKey: nextScope.viewKey,
       accountLabel: resolveAccountLabel(shell.snapshot) ?? 'Nimi PC',
-      scientistSlot: readScientistSlot(shell),
+      scientistSlot,
+      scientistSlotReady: Boolean(scientistSlot?.ready),
     });
   });
 
@@ -267,12 +334,14 @@ export function attachNimiShell(shell: NimiShellElement): void {
     activeScope = null;
     activeViewKey = null;
     notifyCleared('Nimi session revoked');
+    const scientistSlot = readScientistSlot(shell);
     emitState({
       nimiMode: isNimiRuntimeBuild(),
       connected: false,
       viewKey: null,
       accountLabel: null,
-      scientistSlot: readScientistSlot(shell),
+      scientistSlot,
+      scientistSlotReady: Boolean(scientistSlot?.ready),
     });
   });
 
@@ -282,12 +351,14 @@ export function attachNimiShell(shell: NimiShellElement): void {
       activeScope = null;
       activeViewKey = null;
       notifyCleared('Nimi session signed out or revoked');
+      const scientistSlot = readScientistSlot(shell);
       emitState({
         nimiMode: isNimiRuntimeBuild(),
         connected: false,
         viewKey: null,
         accountLabel: null,
-        scientistSlot: readScientistSlot(shell),
+        scientistSlot,
+        scientistSlotReady: Boolean(scientistSlot?.ready),
       });
     }
   });
@@ -300,12 +371,14 @@ export function attachNimiShell(shell: NimiShellElement): void {
     } else {
       abortAllActiveNimiOperations('Nimi PC disconnected');
     }
+    const scientistSlot = readScientistSlot(shell);
     emitState({
       nimiMode: isNimiRuntimeBuild(),
       connected: false,
       viewKey: activeViewKey,
       accountLabel: null,
-      scientistSlot: readScientistSlot(shell),
+      scientistSlot,
+      scientistSlotReady: Boolean(scientistSlot?.ready),
     });
   });
 }
@@ -349,5 +422,6 @@ export function resetNimiLifecycleForTests(): void {
     viewKey: null,
     accountLabel: null,
     scientistSlot: null,
+    scientistSlotReady: false,
   };
 }

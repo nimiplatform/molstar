@@ -19,8 +19,8 @@ All AI model routing and credentials are managed by Nimi Center on your Nimi PC.
 
 - **Guest preview mode (before connecting Nimi):** 3D visualization, local file parsing (`.pdb`, `.cif`, `.bcif`, `.mol2`, `.sdf`), measurements, screenshots, and guest scratchpad notes stay strictly inside your browser session (`localStorage`). Nothing is sent to your Nimi PC until you connect and save explicitly.
 - **Nimi PC Saved Molecular Notes & Bookmarks (when connected):** Saving notes or structure bookmarks writes structured JSON into your Nimi PC Runtime managed storage (`molstar/v1/notes.json`), with explicit confirmation only after the write completes.
-- **Guest-draft isolation:** Guest local notes and bookmarks are never silently merged into an authenticated Nimi PC account. When you connect while guest notes exist, the Saved Notes panel asks once whether to import those guest items into your Nimi PC or dismiss the prompt.
-- **Sign-out, revocation, or account switch:** Any active AI Structural Tutor stream is aborted immediately, previous session tutor output is cleared, and cached authenticated Nimi PC notes and bookmarks are purged from memory.
+- **Local-draft isolation:** Browser-local notes and bookmarks are never silently merged into an authenticated Nimi PC account and never trigger forced import banners. Use **Save to Nimi PC** or **Load from Nimi PC** in the Saved Notes panel whenever you choose to persist or open notes on your Nimi PC.
+- **Transient disconnect vs. sign-out:** A transient connection drop aborts any in-flight AI stream while preserving the active 3D viewport and working study notes. Explicit sign-out, revocation, or switching accounts aborts in-flight AI streams and clears previous-session tutor output and cached Nimi PC notes from memory.
 
 ## Known limitations
 

@@ -112,6 +112,7 @@ overrides:
   'source-map-js': '^1.2.2'
   '@types/express-serve-static-core': '5.1.2'
   '@types/node': '22.20.1'
+  '@nimiplatform/sdk': 'file:../../../nimi/.local/tarballs/nimiplatform-sdk-0.26.0.tgz'
   '@nimiplatform/app-shell': 'file:../../../nimi/.local/tarballs/nimiplatform-app-shell-0.26.0.tgz'
   '@nimiplatform/app-tools': 'file:../../../nimi/.local/tarballs/nimiplatform-app-tools-0.17.0.tgz'
 

@@ -12,10 +12,7 @@ import {
   clearNotesCache,
   connectAndListNimiNotes,
   deleteNoteFromNimiPc,
-  dismissGuestImportPrompt,
   getCachedNimiNotes,
-  importGuestNotesToNimiPc,
-  isGuestImportPromptDismissed,
   listNimiNotesPassive,
   NOTES_STORAGE_PATH,
   readGuestNotes,
@@ -26,11 +23,14 @@ import {
   attachNimiShell,
   getNimiSessionState,
   initNimiLifecycle,
+  isNimiSlotReady,
+  isScientistSlotReady,
   NIMI_CONNECTION_REQUIRED_REASON_CODE,
   onNimiSessionCleared,
   resetNimiLifecycleForTests,
   SCIENTIST_SLOT_ID,
   setRequireRuntimeOverride,
+  shouldClearOnScopeLoss,
 } from '../runtime.js';
 import { formatTutorMarkdownExport, streamScientistTurn } from '../scientist-client.js';
 import {
@@ -90,9 +90,18 @@ function makeFakeJsonStorage() {
   };
 }
 
-function makeFakeShell(initialScope: NimiAppScope | null = null) {
+function makeFakeShell(
+  initialScope: NimiAppScope | null = null,
+  initialSlot: { modelName: string; source: string; posture: string; ready?: boolean } | null = {
+    modelName: 'test-bio-llm',
+    source: 'cloud',
+    posture: 'cloud-configured',
+    ready: true,
+  },
+) {
   const listeners = new Map<string, Set<(event: Event) => void>>();
   let currentScope = initialScope;
+  let currentSlot = initialSlot;
 
   const shell = {
     get scope() {
@@ -101,6 +110,9 @@ function makeFakeShell(initialScope: NimiAppScope | null = null) {
     set scope(next: NimiAppScope | null) {
       currentScope = next;
     },
+    setSlot(next: { modelName: string; source: string; posture: string; ready?: boolean } | null) {
+      currentSlot = next;
+    },
     snapshot: {
       identity: {
         status: initialScope ? 'signed-in' : 'signed-out',
@@ -108,9 +120,7 @@ function makeFakeShell(initialScope: NimiAppScope | null = null) {
       },
       pendingRevocation: false,
     },
-    getSlotState: vi.fn((slotId: string) =>
-      slotId === SCIENTIST_SLOT_ID ? { modelName: 'test-bio-llm', source: 'cloud', posture: 'ready' } : null,
-    ),
+    getSlotState: vi.fn((slotId: string) => (slotId === SCIENTIST_SLOT_ID ? currentSlot : null)),
     addEventListener(type: string, listener: (event: Event) => void) {
       let set = listeners.get(type);
       if (!set) listeners.set(type, (set = new Set()));
@@ -254,6 +264,36 @@ describe('Nimi guest-preview passive startup', () => {
     expect(requireSpy).not.toHaveBeenCalled();
     expect(passive).toEqual({ connected: false, viewKey: null, items: [] });
     expect(getNimiSessionState().connected).toBe(false);
+  });
+
+  it('evaluates scientist slot readiness via official isNimiSlotReady helper', () => {
+    const { scope } = makeFakeScope('acct-slot-1');
+    const shell = makeFakeShell(scope, {
+      modelName: 'test-bio-llm',
+      source: 'cloud',
+      posture: 'cloud-configured',
+      ready: true,
+    });
+    attachNimiShell(shell as unknown as NimiShellElement);
+
+    expect(isScientistSlotReady(shell as unknown as NimiShellElement)).toBe(true);
+    expect(getNimiSessionState().scientistSlotReady).toBe(true);
+    expect(getNimiSessionState().scientistSlot?.ready).toBe(true);
+
+    shell.setSlot({
+      modelName: '',
+      source: 'unset',
+      posture: 'unconfigured',
+      ready: false,
+    });
+    shell.emit('nimi:slot-change', {
+      slotId: SCIENTIST_SLOT_ID,
+      slot: shell.getSlotState(SCIENTIST_SLOT_ID),
+    });
+
+    expect(isScientistSlotReady(shell as unknown as NimiShellElement)).toBe(false);
+    expect(getNimiSessionState().scientistSlotReady).toBe(false);
+    expect(isNimiSlotReady(null)).toBe(false);
   });
 });
 
@@ -555,10 +595,38 @@ describe('Nimi PC Saved Molecular Notes & Guest-Draft Isolation', () => {
     ).rejects.toThrow('Nimi PC offline');
   });
 
-  it('keeps guest notes strictly isolated until explicitly imported, and purges caches on account switch or sign-out', async () => {
-    // 1. User saves a bookmark in guest mode before connecting Nimi
+  it('handles official isNimiStorageNotFoundError variants as empty notes while rethrowing other errors', async () => {
+    const notFoundVariants: Array<Record<string, unknown>> = [
+      { code: 'not-found' },
+      { reasonCode: 'APP_STORAGE_ENTRY_NOT_FOUND' },
+      { reasonCode: 'ELECTRON_STANDARD_STORAGE_JSON_NOT_FOUND' },
+      { grpcCode: 5 },
+    ];
+
+    for (const errShape of notFoundVariants) {
+      const storage = makeFakeJsonStorage();
+      storage.readJson.mockRejectedValueOnce(Object.assign(new Error('missing doc'), errShape));
+      const { scope } = makeFakeScope('acct-nf', { storage });
+      setRequireRuntimeOverride(async () => ({ ok: true as const, scope }));
+
+      const listed = await connectAndListNimiNotes();
+      expect(listed).toEqual({ status: 'connected', viewKey: 'acct-nf', items: [] });
+    }
+
+    const storageErr = makeFakeJsonStorage();
+    storageErr.readJson.mockRejectedValueOnce(
+      Object.assign(new Error('Permission denied'), { code: 'PERMISSION_DENIED', grpcCode: 7 }),
+    );
+    const { scope: errScope } = makeFakeScope('acct-nf', { storage: storageErr });
+    setRequireRuntimeOverride(async () => ({ ok: true as const, scope: errScope }));
+
+    await expect(connectAndListNimiNotes()).rejects.toThrow('Permission denied');
+  });
+
+  it('preserves cached notes and local drafts on transient disconnect (retained: true) while cancelling in-flight AI streams, and purges private caches only on explicit sign-out, revocation, or account switch', async () => {
+    // 1. User saves a local browser note before connecting Nimi
     saveGuestNote({
-      title: 'Guest Crambin Note',
+      title: 'Local Crambin Note',
       entryId: '1CRN',
       sourceKind: 'pdb',
       reloadId: '1CRN',
@@ -567,42 +635,140 @@ describe('Nimi PC Saved Molecular Notes & Guest-Draft Isolation', () => {
     });
     expect(readGuestNotes()).toHaveLength(1);
 
-    // 2. Connect as Account A: guest note is NEVER silently written or merged
+    // 2. Connect as Account A: local note is NEVER silently written or merged
+    const cancelSpy = vi.fn(async () => undefined);
+    let releaseStream!: () => void;
+    const streamGate = new Promise<void>((resolve) => {
+      releaseStream = resolve;
+    });
+
     const storageA = makeFakeJsonStorage();
-    const { scope: scopeA } = makeFakeScope('acct-a', { storage: storageA });
+    const { scope: scopeA } = makeFakeScope('acct-a', {
+      storage: storageA,
+      streamTurn: async () => ({
+        cancel: cancelSpy,
+        async *[Symbol.asyncIterator](): AsyncGenerator<NimiLocalAppTextTurnEvent> {
+          yield { type: 'delta', text: 'Inspecting disulfide bonds...', traceId: 'tr-trans' } as NimiLocalAppTextTurnEvent;
+          await streamGate;
+          yield { type: 'completed', finishReason: 'stop', traceId: 'tr-trans' } as NimiLocalAppTextTurnEvent;
+        },
+      }),
+    });
     const shell = makeFakeShell(scopeA);
     attachNimiShell(shell as unknown as NimiShellElement);
     setRequireRuntimeOverride(async () => ({ ok: true as const, scope: scopeA }));
 
-    const passiveBeforeImport = await listNimiNotesPassive();
-    expect(passiveBeforeImport.connected).toBe(true);
-    expect(passiveBeforeImport.items).toHaveLength(0);
+    const passiveInitial = await listNimiNotesPassive();
+    expect(passiveInitial.connected).toBe(true);
+    expect(passiveInitial.items).toHaveLength(0);
     expect(storageA.writeJson).not.toHaveBeenCalled();
 
-    // 3. Prompt dismissal tracks per viewKey; explicit import writes to Nimi PC and clears guest localStorage
-    expect(isGuestImportPromptDismissed('acct-a')).toBe(false);
-    dismissGuestImportPrompt('acct-a');
-    expect(isGuestImportPromptDismissed('acct-a')).toBe(true);
-
-    const imported = await importGuestNotesToNimiPc();
-    expect(imported.status).toBe('imported');
-    expect(readGuestNotes()).toHaveLength(0);
+    // User explicitly saves a note to Nimi PC
+    const saved = await saveNoteToNimiPc({
+      title: 'Account A Active Site Note',
+      entryId: '4HHB',
+      sourceKind: 'pdb',
+      reloadId: '4HHB',
+      metadataSummary: '1.74 Å · Ligands: HEM',
+      markdown: 'Proximal His87 coordinates heme iron.',
+    });
+    expect(saved.status).toBe('saved');
     expect(getCachedNimiNotes()).toHaveLength(1);
-    expect(getCachedNimiNotes()[0].entryId).toBe('1CRN');
+    expect(readGuestNotes()).toHaveLength(1);
 
-    // 4. Switch account acct-a -> acct-b: Account A caches & prompt state purge immediately
+    // 3. Transient disconnect: ONLY aborts in-flight AI stream; preserves cached Nimi PC notes, viewKey, and local notes
+    expect(shouldClearOnScopeLoss({ retained: true, reason: 'transient-disconnect' })).toBe(false);
+    expect(shouldClearOnScopeLoss({ retained: false, reason: 'signed-out' })).toBe(true);
+    expect(shouldClearOnScopeLoss({ retained: false, reason: 'revoked' })).toBe(true);
+
+    const clearedSpy = vi.fn();
+    const unsubCleared = onNimiSessionCleared(clearedSpy);
+
+    const streamPromise = streamScientistTurn({
+      mode: 'explain',
+      context: SAMPLE_CONTEXT,
+      onDelta: () => {
+        shell.scope = null;
+        shell.emit('nimi:scope-change', {
+          scope: null,
+          viewKey: 'acct-a',
+          retained: true,
+          reason: 'transient-disconnect',
+        });
+        releaseStream();
+      },
+    });
+
+    const streamResult = await streamPromise;
+    expect(cancelSpy).toHaveBeenCalled();
+    expect(streamResult).toEqual({
+      ok: false,
+      cancelled: true,
+      partialText: 'Inspecting disulfide bonds...',
+    });
+    expect(clearedSpy).not.toHaveBeenCalled();
+    expect(getNimiSessionState().connected).toBe(false);
+    expect(getNimiSessionState().viewKey).toBe('acct-a');
+    expect(getCachedNimiNotes()).toHaveLength(1);
+    expect(readGuestNotes()).toHaveLength(1);
+
+    // Passive note listing while transiently disconnected must NOT wipe retained cache
+    const passiveWhileOffline = await listNimiNotesPassive();
+    expect(passiveWhileOffline.connected).toBe(false);
+    expect(getCachedNimiNotes()).toHaveLength(1);
+
+    // Reconnecting as the same account preserves retained state cleanly
+    const { scope: scopeA2 } = makeFakeScope('acct-a', { storage: storageA });
+    shell.scope = scopeA2;
+    shell.emit('nimi:scope-change', {
+      scope: scopeA2,
+      viewKey: 'acct-a',
+      retained: true,
+      reason: 'connected',
+    });
+    expect(clearedSpy).not.toHaveBeenCalled();
+    expect(getNimiSessionState().connected).toBe(true);
+    expect(getCachedNimiNotes()).toHaveLength(1);
+
+    // 4. Switch account acct-a -> acct-b: Account A private caches purge immediately
     const storageB = makeFakeJsonStorage();
     const { scope: scopeB } = makeFakeScope('acct-b', { storage: storageB });
     shell.scope = scopeB;
-    shell.emit('nimi:scope-change', { scope: scopeB });
-
+    shell.emit('nimi:scope-change', {
+      scope: scopeB,
+      viewKey: 'acct-b',
+      retained: false,
+      reason: 'connected',
+    });
+    expect(clearedSpy).toHaveBeenCalledWith('Nimi account switched');
     expect(getCachedNimiNotes()).toEqual([]);
-    expect(isGuestImportPromptDismissed('acct-a')).toBe(false);
+    expect(readGuestNotes()).toHaveLength(1);
 
-    // 5. Sign-out / scope null clears authenticated state completely
+    // Save an Account B note, then explicitly sign out -> clears Account B private cache while keeping local notes
+    setRequireRuntimeOverride(async () => ({ ok: true as const, scope: scopeB }));
+    await saveNoteToNimiPc({
+      title: 'Account B Note',
+      entryId: '6LU7',
+      sourceKind: 'pdb',
+      reloadId: '6LU7',
+      metadataSummary: 'SARS-CoV-2 Mpro',
+      markdown: 'Catalytic dyad His41/Cys145.',
+    });
+    expect(getCachedNimiNotes()).toHaveLength(1);
+
     shell.scope = null;
-    shell.emit('nimi:scope-change', { scope: null });
+    shell.emit('nimi:scope-change', {
+      scope: null,
+      viewKey: null,
+      retained: false,
+      reason: 'signed-out',
+    });
+    unsubCleared();
+
+    expect(clearedSpy).toHaveBeenCalledWith('Nimi session signed out');
     expect(getNimiSessionState().connected).toBe(false);
+    expect(getNimiSessionState().viewKey).toBeNull();
     expect(getCachedNimiNotes()).toEqual([]);
+    expect(readGuestNotes()).toHaveLength(1);
   });
 });

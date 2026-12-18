@@ -1,5 +1,5 @@
 import type { Viewer } from '@molstar/viewer/app';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import './jsx.d.js';
@@ -7,9 +7,6 @@ import {
   connectAndListNimiNotes,
   deleteGuestNote,
   deleteNoteFromNimiPc,
-  dismissGuestImportPrompt,
-  importGuestNotesToNimiPc,
-  isGuestImportPromptDismissed,
   listNimiNotesPassive,
   type MolecularNoteEntry,
   readGuestNotes,
@@ -17,7 +14,6 @@ import {
   saveNoteToNimiPc,
 } from './notes-storage.js';
 import {
-  formatConnectionRequiredReason,
   getNimiSessionState,
   type NimiSessionState,
   onNimiSessionCleared,
@@ -130,10 +126,11 @@ export function NimiWorkbenchOverlay({ viewer }: NimiWorkbenchOverlayProps) {
   const [notesBusy, setNotesBusy] = useState(false);
   const [notesError, setNotesError] = useState<string | null>(null);
   const [notesStatus, setNotesStatus] = useState<string | null>(null);
-  const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
+  const [editingNote, setEditingNote] = useState<{ readonly id: string; readonly target: 'local' | 'nimi-pc' } | null>(
+    null,
+  );
   const [noteTitle, setNoteTitle] = useState('');
   const [noteMarkdown, setNoteMarkdown] = useState('');
-  const [guestImportDismissed, setGuestImportDismissed] = useState(false);
 
   const primaryStructure = structureCtx.structures[0] ?? null;
 
@@ -161,11 +158,10 @@ export function NimiWorkbenchOverlay({ viewer }: NimiWorkbenchOverlayProps) {
     };
   }, [viewer.plugin, refreshStructureContext]);
 
-  // Subscribe to passive Nimi session updates and revocation cleanup
+  // Subscribe to passive Nimi session updates and explicit sign-out/revocation cleanup
   useEffect(() => {
     const unsubSession = subscribeNimiSession((next) => {
       setSession(next);
-      setGuestImportDismissed(isGuestImportPromptDismissed(next.viewKey));
     });
     const unsubCleared = onNimiSessionCleared(() => {
       abortRef.current?.abort('session-cleared');
@@ -178,8 +174,7 @@ export function NimiWorkbenchOverlay({ viewer }: NimiWorkbenchOverlayProps) {
       setNimiNotes([]);
       setNotesError(null);
       setNotesStatus(null);
-      setEditingNoteId(null);
-      setGuestImportDismissed(false);
+      setEditingNote((prev) => (prev?.target === 'nimi-pc' ? null : prev));
       setGuestNotes(readGuestNotes());
     });
     return () => {
@@ -188,11 +183,11 @@ export function NimiWorkbenchOverlay({ viewer }: NimiWorkbenchOverlayProps) {
     };
   }, []);
 
-  // Passively hydrate Nimi PC notes ONLY when already connected (never opens Nimi Center)
+  // Passively hydrate Nimi PC notes ONLY when already connected (never opens Nimi Center).
+  // Never clear retained Nimi PC notes on transient disconnect; private cache clearing runs
+  // exclusively via `onNimiSessionCleared` on explicit sign-out, revocation, or account switch.
   useEffect(() => {
     if (!session.connected) {
-      setNimiNotes([]);
-      setGuestNotes(readGuestNotes());
       return;
     }
     let cancelled = false;
@@ -201,7 +196,6 @@ export function NimiWorkbenchOverlay({ viewer }: NimiWorkbenchOverlayProps) {
         if (cancelled) return;
         if (res.connected) {
           setNimiNotes(res.items);
-          setGuestImportDismissed(isGuestImportPromptDismissed(res.viewKey));
         }
       })
       .catch(() => {
@@ -255,8 +249,8 @@ export function NimiWorkbenchOverlay({ viewer }: NimiWorkbenchOverlayProps) {
       setActiveMode(mode);
       setTutorError(null);
       setTutorStatus(null);
-      setTutorOutput('');
 
+      let receivedFirstDelta = false;
       try {
         const result = await streamScientistTurn({
           mode,
@@ -264,7 +258,12 @@ export function NimiWorkbenchOverlay({ viewer }: NimiWorkbenchOverlayProps) {
           context: liveCtx,
           signal: controller.signal,
           onDelta: (delta) => {
-            setTutorOutput((prev) => prev + delta);
+            if (!receivedFirstDelta) {
+              receivedFirstDelta = true;
+              setTutorOutput(delta);
+            } else {
+              setTutorOutput((prev) => prev + delta);
+            }
           },
         });
 
@@ -277,8 +276,8 @@ export function NimiWorkbenchOverlay({ viewer }: NimiWorkbenchOverlayProps) {
           );
           if (mode === 'ask') setQuestion('');
         } else if ('blocked' in result && result.blocked) {
-          // `<nimi-shell>` already opened contextual Nimi Center guidance; cancel cleanly without loud error noise.
-          setTutorStatus(formatConnectionRequiredReason(result.reason as Parameters<typeof formatConnectionRequiredReason>[0], 'AI Structural Tutor', SCIENTIST_SLOT_ID));
+          // `<nimi-shell>` handles contextual Nimi Center guidance; return silently without redundant banners.
+          return;
         } else if ('cancelled' in result && result.cancelled) {
           setTutorStatus(result.partialText ? 'Generation stopped.' : null);
         }
@@ -313,7 +312,7 @@ export function NimiWorkbenchOverlay({ viewer }: NimiWorkbenchOverlayProps) {
 
   const handleCopyTutorToNoteEditor = useCallback(() => {
     if (!tutorOutput.trim()) return;
-    setEditingNoteId(null);
+    setEditingNote(null);
     setNoteTitle(
       primaryStructure ? `${primaryStructure.entryId} — ${primaryStructure.title.slice(0, 64)}` : 'Molecular Study Note',
     );
@@ -323,59 +322,56 @@ export function NimiWorkbenchOverlay({ viewer }: NimiWorkbenchOverlayProps) {
     setNotesStatus('Draft populated from AI Tutor output. Click Save to store it.');
   }, [primaryStructure, tutorOutput]);
 
-  const buildNotePayload = useCallback(() => {
-    const liveCtx = extractLiveStructureContext(viewer.plugin);
-    setStructureCtx(liveCtx);
-    const primary = liveCtx.structures[0] ?? null;
-    const entryId = primary?.entryId ?? 'General';
-    const sourceKind = primary?.sourceKind ?? 'local';
-    const reloadId = primary?.reloadId ?? null;
-    const metadataSummary = primary
-      ? [
-          primary.title !== primary.entryId ? primary.title : '',
-          primary.experimentalMethod ?? (primary.hasAlphaFoldPlddt ? 'AlphaFold DB' : primary.sourceFormat),
-          primary.resolutionAngstrom ? `${primary.resolutionAngstrom} Å` : '',
-          `${primary.polymerChains.length} chain${primary.polymerChains.length === 1 ? '' : 's'}`,
-          primary.ligands.length > 0
-            ? `Ligands: ${primary.ligands.slice(0, 5).map((l) => l.compId).join(', ')}`
-            : '',
-        ]
-          .filter(Boolean)
-          .join(' · ')
-      : 'No 3D structure loaded';
+  const buildNotePayload = useCallback(
+    (target: 'local' | 'nimi-pc') => {
+      const liveCtx = extractLiveStructureContext(viewer.plugin);
+      setStructureCtx(liveCtx);
+      const primary = liveCtx.structures[0] ?? null;
+      const entryId = primary?.entryId ?? 'General';
+      const sourceKind = primary?.sourceKind ?? 'local';
+      const reloadId = primary?.reloadId ?? null;
+      const metadataSummary = primary
+        ? [
+            primary.title !== primary.entryId ? primary.title : '',
+            primary.experimentalMethod ?? (primary.hasAlphaFoldPlddt ? 'AlphaFold DB' : primary.sourceFormat),
+            primary.resolutionAngstrom ? `${primary.resolutionAngstrom} Å` : '',
+            `${primary.polymerChains.length} chain${primary.polymerChains.length === 1 ? '' : 's'}`,
+            primary.ligands.length > 0
+              ? `Ligands: ${primary.ligands.slice(0, 5).map((l) => l.compId).join(', ')}`
+              : '',
+          ]
+            .filter(Boolean)
+            .join(' · ')
+        : 'No 3D structure loaded';
 
-    return {
-      id: editingNoteId ?? undefined,
-      title: noteTitle.trim() || (primary ? `${primary.entryId} Study Note` : 'Molecular Study Note'),
-      entryId,
-      sourceKind,
-      reloadId,
-      metadataSummary,
-      markdown: noteMarkdown.trim() || (primary ? serializeStructureContextForPrompt(liveCtx) : ''),
-    };
-  }, [editingNoteId, noteMarkdown, noteTitle, viewer.plugin]);
+      return {
+        id: editingNote?.target === target ? editingNote.id : undefined,
+        title: noteTitle.trim() || (primary ? `${primary.entryId} Study Note` : 'Molecular Study Note'),
+        entryId,
+        sourceKind,
+        reloadId,
+        metadataSummary,
+        markdown: noteMarkdown.trim() || (primary ? serializeStructureContextForPrompt(liveCtx) : ''),
+      };
+    },
+    [editingNote, noteMarkdown, noteTitle, viewer.plugin],
+  );
 
   const handleSaveToNimiPc = useCallback(async () => {
     setNotesBusy(true);
     setNotesError(null);
     setNotesStatus(null);
     try {
-      const payload = buildNotePayload();
+      const payload = buildNotePayload('nimi-pc');
       const result = await saveNoteToNimiPc(payload);
       if (result.status === 'saved') {
         setNimiNotes(result.items);
-        setEditingNoteId(null);
+        setEditingNote(null);
         setNoteTitle('');
         setNoteMarkdown('');
-        setNotesStatus(`Saved "${result.note.title}" to Nimi PC (molstar/v1/notes.json).`);
-      } else {
-        setNotesStatus(
-          formatConnectionRequiredReason(
-            result.reason as Parameters<typeof formatConnectionRequiredReason>[0],
-            'Nimi PC Saved Notes',
-          ),
-        );
+        setNotesStatus(`Saved "${result.note.title}" to Nimi PC.`);
       }
+      // On `connection-required`, `<nimi-shell>` opens Nimi Center; return silently.
     } catch (err) {
       setNotesError(err instanceof Error ? err.message : 'Failed to save note to Nimi PC.');
     } finally {
@@ -383,23 +379,47 @@ export function NimiWorkbenchOverlay({ viewer }: NimiWorkbenchOverlayProps) {
     }
   }, [buildNotePayload]);
 
+  const handleSaveLocalNoteToNimiPc = useCallback(async (note: MolecularNoteEntry) => {
+    setNotesBusy(true);
+    setNotesError(null);
+    setNotesStatus(null);
+    try {
+      const result = await saveNoteToNimiPc({
+        title: note.title,
+        entryId: note.entryId,
+        sourceKind: note.sourceKind,
+        reloadId: note.reloadId,
+        metadataSummary: note.metadataSummary,
+        markdown: note.markdown,
+      });
+      if (result.status === 'saved') {
+        setNimiNotes(result.items);
+        setNotesStatus(`Saved "${result.note.title}" to Nimi PC.`);
+      }
+    } catch (err) {
+      setNotesError(err instanceof Error ? err.message : 'Failed to save note to Nimi PC.');
+    } finally {
+      setNotesBusy(false);
+    }
+  }, []);
+
   const handleSaveGuestNote = useCallback(() => {
     setNotesError(null);
     setNotesStatus(null);
     try {
-      const payload = buildNotePayload();
+      const payload = buildNotePayload('local');
       const result = saveGuestNote(payload);
       setGuestNotes(result.items);
-      setEditingNoteId(null);
+      setEditingNote(null);
       setNoteTitle('');
       setNoteMarkdown('');
-      setNotesStatus(`Saved "${result.note.title}" locally in this browser (guest mode — not synced to Nimi PC).`);
+      setNotesStatus(`Saved "${result.note.title}" locally in this browser.`);
     } catch (err) {
-      setNotesError(err instanceof Error ? err.message : 'Failed to save local guest note.');
+      setNotesError(err instanceof Error ? err.message : 'Failed to save local note.');
     }
   }, [buildNotePayload]);
 
-  const handleConnectNotes = useCallback(async () => {
+  const handleLoadNimiNotes = useCallback(async () => {
     setNotesBusy(true);
     setNotesError(null);
     setNotesStatus(null);
@@ -407,32 +427,25 @@ export function NimiWorkbenchOverlay({ viewer }: NimiWorkbenchOverlayProps) {
       const res = await connectAndListNimiNotes();
       if (res.status === 'connected') {
         setNimiNotes(res.items);
-        setGuestImportDismissed(isGuestImportPromptDismissed(res.viewKey));
         setNotesStatus(`Loaded ${res.items.length} note${res.items.length === 1 ? '' : 's'} from Nimi PC.`);
-      } else {
-        setNotesStatus(
-          formatConnectionRequiredReason(
-            res.reason as Parameters<typeof formatConnectionRequiredReason>[0],
-            'Nimi PC Saved Notes',
-          ),
-        );
       }
+      // On `connection-required`, `<nimi-shell>` opens Nimi Center; return silently.
     } catch (err) {
-      setNotesError(err instanceof Error ? err.message : 'Unable to refresh Nimi PC notes.');
+      setNotesError(err instanceof Error ? err.message : 'Unable to load Nimi PC notes.');
     } finally {
       setNotesBusy(false);
     }
   }, []);
 
   const handleDeleteNote = useCallback(
-    async (note: MolecularNoteEntry, isGuest: boolean) => {
+    async (note: MolecularNoteEntry, target: 'local' | 'nimi-pc') => {
       setNotesError(null);
       setNotesStatus(null);
-      if (isGuest) {
+      if (target === 'local') {
         const next = deleteGuestNote(note.id);
         setGuestNotes(next);
-        if (editingNoteId === note.id) setEditingNoteId(null);
-        setNotesStatus(`Deleted local guest note "${note.title}".`);
+        if (editingNote?.id === note.id && editingNote.target === 'local') setEditingNote(null);
+        setNotesStatus(`Deleted local note "${note.title}".`);
         return;
       }
       setNotesBusy(true);
@@ -440,56 +453,18 @@ export function NimiWorkbenchOverlay({ viewer }: NimiWorkbenchOverlayProps) {
         const res = await deleteNoteFromNimiPc(note.id);
         if (res.status === 'deleted') {
           setNimiNotes(res.items);
-          if (editingNoteId === note.id) setEditingNoteId(null);
+          if (editingNote?.id === note.id && editingNote.target === 'nimi-pc') setEditingNote(null);
           setNotesStatus(`Deleted "${note.title}" from Nimi PC.`);
-        } else {
-          setNotesStatus(
-            formatConnectionRequiredReason(
-              res.reason as Parameters<typeof formatConnectionRequiredReason>[0],
-              'Delete Nimi PC Note',
-            ),
-          );
         }
+        // On `connection-required`, `<nimi-shell>` opens Nimi Center; return silently.
       } catch (err) {
         setNotesError(err instanceof Error ? err.message : 'Failed to delete note from Nimi PC.');
       } finally {
         setNotesBusy(false);
       }
     },
-    [editingNoteId],
+    [editingNote],
   );
-
-  const handleImportGuestNotes = useCallback(async () => {
-    setNotesBusy(true);
-    setNotesError(null);
-    setNotesStatus(null);
-    try {
-      const res = await importGuestNotesToNimiPc();
-      if (res.status === 'imported') {
-        setNimiNotes(res.items);
-        setGuestNotes([]);
-        setNotesStatus(
-          `Imported ${res.importedCount} guest note${res.importedCount === 1 ? '' : 's'} into Nimi PC (molstar/v1/notes.json).`,
-        );
-      } else if (res.status === 'connection-required') {
-        setNotesStatus(
-          formatConnectionRequiredReason(
-            res.reason as Parameters<typeof formatConnectionRequiredReason>[0],
-            'Import Guest Notes',
-          ),
-        );
-      }
-    } catch (err) {
-      setNotesError(err instanceof Error ? err.message : 'Failed to import guest notes.');
-    } finally {
-      setNotesBusy(false);
-    }
-  }, []);
-
-  const handleDismissGuestImport = useCallback(() => {
-    dismissGuestImportPrompt(session.viewKey);
-    setGuestImportDismissed(true);
-  }, [session.viewKey]);
 
   // Prevent keyboard events inside the drawer from bubbling to Mol*'s window-level camera/canvas shortcuts.
   const isolateKeyboard = useCallback((event: React.KeyboardEvent) => {
@@ -499,12 +474,75 @@ export function NimiWorkbenchOverlay({ viewer }: NimiWorkbenchOverlayProps) {
     }
   }, []);
 
-  const showGuestImportBanner = useMemo(
-    () => session.connected && guestNotes.length > 0 && !guestImportDismissed,
-    [session.connected, guestNotes.length, guestImportDismissed],
-  );
+  const totalNotesCount = nimiNotes.length + guestNotes.length;
 
-  const displayedNotes = session.connected ? nimiNotes : guestNotes;
+  const renderNoteCard = (note: MolecularNoteEntry, target: 'local' | 'nimi-pc') => {
+    const canReload = (note.sourceKind === 'pdb' || note.sourceKind === 'alphafold') && note.reloadId;
+    return (
+      <article key={`${target}:${note.id}`} className="nimi-molstar-note-card">
+        <div className="nimi-molstar-row-spread">
+          <span className="nimi-molstar-note-title">{note.title}</span>
+          <span className="nimi-molstar-note-meta">{formatRelativeTime(note.updatedAt)}</span>
+        </div>
+        {note.metadataSummary && <div className="nimi-molstar-note-meta">{note.metadataSummary}</div>}
+        {note.markdown && <div className="nimi-molstar-note-preview">{note.markdown}</div>}
+        <div className="nimi-molstar-row">
+          {canReload && note.reloadId && (
+            <button
+              type="button"
+              className="nimi-molstar-btn nimi-molstar-btn-primary nimi-molstar-btn-xs"
+              disabled={loadingEntry !== null}
+              onClick={() =>
+                void handleLoadStructure(note.sourceKind === 'alphafold' ? 'alphafold' : 'pdb', note.reloadId!)
+              }
+            >
+              {loadingEntry === `${note.sourceKind}:${note.reloadId}` ? 'Loading…' : `Load ${note.reloadId}`}
+            </button>
+          )}
+          {target === 'local' && (
+            <button
+              type="button"
+              className="nimi-molstar-btn nimi-molstar-btn-xs"
+              disabled={notesBusy}
+              onClick={() => void handleSaveLocalNoteToNimiPc(note)}
+            >
+              Save to Nimi PC
+            </button>
+          )}
+          <button
+            type="button"
+            className="nimi-molstar-btn nimi-molstar-btn-xs"
+            onClick={() => {
+              setEditingNote({ id: note.id, target });
+              setNoteTitle(note.title);
+              setNoteMarkdown(note.markdown);
+              setNotesStatus(`Editing "${note.title}".`);
+            }}
+          >
+            Edit
+          </button>
+          <button
+            type="button"
+            className="nimi-molstar-btn nimi-molstar-btn-xs"
+            onClick={() => {
+              const md = `# ${note.title}\n\n- Entry: ${note.entryId}\n- Summary: ${note.metadataSummary}\n- Updated: ${note.updatedAt}\n\n${note.markdown}\n`;
+              downloadMarkdownFile(`${sanitizeFilenamePart(note.title)}.md`, md);
+            }}
+          >
+            Export .md
+          </button>
+          <button
+            type="button"
+            className="nimi-molstar-btn nimi-molstar-btn-danger nimi-molstar-btn-xs"
+            disabled={notesBusy}
+            onClick={() => void handleDeleteNote(note, target)}
+          >
+            Delete
+          </button>
+        </div>
+      </article>
+    );
+  };
 
   return (
     <div className="nimi-molstar-root" data-nimi-workbench="molstar">
@@ -550,19 +588,26 @@ export function NimiWorkbenchOverlay({ viewer }: NimiWorkbenchOverlayProps) {
           onKeyPress={(e) => e.stopPropagation()}
         >
           <header className="nimi-molstar-header">
-            <div className="nimi-molstar-title-group">
-              <div className="nimi-molstar-title">Nimi Structural Workbench</div>
-              <div className="nimi-molstar-subtitle">Live Mol* metadata · AI Tutor &amp; Molecular Notes</div>
+            <div className="nimi-molstar-header-top">
+              <div className="nimi-molstar-title-group">
+                <div className="nimi-molstar-title">Structural Workbench</div>
+                <div className="nimi-molstar-subtitle">Live Mol* metadata · AI Tutor &amp; Molecular Notes</div>
+              </div>
+              <button
+                type="button"
+                className="nimi-molstar-icon-btn"
+                aria-label="Close Structural Workbench"
+                title="Close drawer (Esc)"
+                onClick={() => setOpen(false)}
+              >
+                ×
+              </button>
             </div>
-            <button
-              type="button"
-              className="nimi-molstar-icon-btn"
-              aria-label="Close Nimi Structural Workbench"
-              title="Close drawer (Esc)"
-              onClick={() => setOpen(false)}
-            >
-              ×
-            </button>
+            {tab === 'tutor' && (
+              <div className="nimi-molstar-header-slot">
+                <nimi-model-pill slot-id={SCIENTIST_SLOT_ID} />
+              </div>
+            )}
           </header>
 
           <nav className="nimi-molstar-tabs" role="tablist" aria-label="Workbench sections">
@@ -582,7 +627,7 @@ export function NimiWorkbenchOverlay({ viewer }: NimiWorkbenchOverlayProps) {
               className={`nimi-molstar-tab ${tab === 'notes' ? 'is-active' : ''}`}
               onClick={() => setTab('notes')}
             >
-              Saved Notes ({displayedNotes.length})
+              Saved Notes ({totalNotesCount})
             </button>
           </nav>
 
@@ -673,11 +718,6 @@ export function NimiWorkbenchOverlay({ viewer }: NimiWorkbenchOverlayProps) {
           <div className="nimi-molstar-body">
             {tab === 'tutor' && (
               <>
-                <div className="nimi-molstar-slot-row">
-                  <span className="nimi-molstar-slot-label">Model Slot</span>
-                  <nimi-model-pill slot-id={SCIENTIST_SLOT_ID} />
-                </div>
-
                 <div className="nimi-molstar-actions-grid">
                   <button
                     type="button"
@@ -814,48 +854,6 @@ export function NimiWorkbenchOverlay({ viewer }: NimiWorkbenchOverlayProps) {
 
             {tab === 'notes' && (
               <>
-                {showGuestImportBanner && (
-                  <div className="nimi-molstar-notice is-warn">
-                    <div>
-                      You have {guestNotes.length} local guest note{guestNotes.length === 1 ? '' : 's'} stored in this
-                      browser. Guest drafts are kept separate from your Nimi PC until you choose to import them.
-                    </div>
-                    <div className="nimi-molstar-row" style={{ marginTop: 6 }}>
-                      <button
-                        type="button"
-                        className="nimi-molstar-btn nimi-molstar-btn-primary nimi-molstar-btn-xs"
-                        disabled={notesBusy}
-                        onClick={() => void handleImportGuestNotes()}
-                      >
-                        Import to Nimi PC
-                      </button>
-                      <button
-                        type="button"
-                        className="nimi-molstar-btn nimi-molstar-btn-xs"
-                        onClick={handleDismissGuestImport}
-                      >
-                        Dismiss
-                      </button>
-                    </div>
-                  </div>
-                )}
-
-                <div className="nimi-molstar-row-spread">
-                  <span className="nimi-molstar-note-meta">
-                    {session.connected
-                      ? `Nimi PC storage (molstar/v1/notes.json)`
-                      : 'Guest local storage (not synced to Nimi PC)'}
-                  </span>
-                  <button
-                    type="button"
-                    className="nimi-molstar-btn nimi-molstar-btn-xs"
-                    disabled={notesBusy}
-                    onClick={() => void handleConnectNotes()}
-                  >
-                    {session.connected ? 'Sync Nimi PC' : 'Connect Nimi PC'}
-                  </button>
-                </div>
-
                 <div className="nimi-molstar-form">
                   <input
                     type="text"
@@ -878,12 +876,12 @@ export function NimiWorkbenchOverlay({ viewer }: NimiWorkbenchOverlayProps) {
                     onChange={(e) => setNoteMarkdown(e.target.value)}
                   />
                   <div className="nimi-molstar-row-spread">
-                    {editingNoteId ? (
+                    {editingNote ? (
                       <button
                         type="button"
                         className="nimi-molstar-btn nimi-molstar-btn-xs"
                         onClick={() => {
-                          setEditingNoteId(null);
+                          setEditingNote(null);
                           setNoteTitle('');
                           setNoteMarkdown('');
                         }}
@@ -898,23 +896,21 @@ export function NimiWorkbenchOverlay({ viewer }: NimiWorkbenchOverlayProps) {
                       </span>
                     )}
                     <div className="nimi-molstar-row">
-                      {!session.connected && (
-                        <button
-                          type="button"
-                          className="nimi-molstar-btn"
-                          disabled={notesBusy}
-                          onClick={handleSaveGuestNote}
-                        >
-                          Save Locally
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        className="nimi-molstar-btn"
+                        disabled={notesBusy}
+                        onClick={handleSaveGuestNote}
+                      >
+                        Save Locally
+                      </button>
                       <button
                         type="button"
                         className="nimi-molstar-btn nimi-molstar-btn-primary"
                         disabled={notesBusy}
                         onClick={() => void handleSaveToNimiPc()}
                       >
-                        {notesBusy ? 'Saving…' : editingNoteId ? 'Update on Nimi PC' : 'Save to Nimi PC'}
+                        {notesBusy ? 'Saving…' : 'Save to Nimi PC'}
                       </button>
                     </div>
                   </div>
@@ -928,78 +924,41 @@ export function NimiWorkbenchOverlay({ viewer }: NimiWorkbenchOverlayProps) {
 
                 {notesStatus && !notesError && <div className="nimi-molstar-notice">{notesStatus}</div>}
 
-                {displayedNotes.length === 0 ? (
+                <div className="nimi-molstar-row-spread">
+                  <span className="nimi-molstar-notes-group-title">Study Notes</span>
+                  <button
+                    type="button"
+                    className="nimi-molstar-btn nimi-molstar-btn-xs"
+                    disabled={notesBusy}
+                    onClick={() => void handleLoadNimiNotes()}
+                  >
+                    Load from Nimi PC
+                  </button>
+                </div>
+
+                {totalNotesCount === 0 ? (
                   <div className="nimi-molstar-empty">
-                    {session.connected
-                      ? 'No saved molecular notes on your Nimi PC yet. Load a PDB/AlphaFold structure or drop a file, then save your notes or bookmark above.'
-                      : 'No local guest notes yet. Save locally in this browser or connect your Nimi PC to persist notes across sessions.'}
+                    No saved molecular notes yet. Load a PDB/AlphaFold structure or drop a local file, then save notes
+                    or bookmarks above.
                   </div>
                 ) : (
                   <div className="nimi-molstar-notes-list">
-                    {displayedNotes.map((note) => {
-                      const canReload = (note.sourceKind === 'pdb' || note.sourceKind === 'alphafold') && note.reloadId;
-                      return (
-                        <article key={note.id} className="nimi-molstar-note-card">
-                          <div className="nimi-molstar-row-spread">
-                            <span className="nimi-molstar-note-title">{note.title}</span>
-                            <span className="nimi-molstar-note-meta">{formatRelativeTime(note.updatedAt)}</span>
-                          </div>
-                          {note.metadataSummary && (
-                            <div className="nimi-molstar-note-meta">{note.metadataSummary}</div>
-                          )}
-                          {note.markdown && <div className="nimi-molstar-note-preview">{note.markdown}</div>}
-                          <div className="nimi-molstar-row">
-                            {canReload && note.reloadId && (
-                              <button
-                                type="button"
-                                className="nimi-molstar-btn nimi-molstar-btn-primary nimi-molstar-btn-xs"
-                                disabled={loadingEntry !== null}
-                                onClick={() =>
-                                  void handleLoadStructure(
-                                    note.sourceKind === 'alphafold' ? 'alphafold' : 'pdb',
-                                    note.reloadId!,
-                                  )
-                                }
-                              >
-                                {loadingEntry === `${note.sourceKind}:${note.reloadId}`
-                                  ? 'Loading…'
-                                  : `Load ${note.reloadId}`}
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              className="nimi-molstar-btn nimi-molstar-btn-xs"
-                              onClick={() => {
-                                setEditingNoteId(note.id);
-                                setNoteTitle(note.title);
-                                setNoteMarkdown(note.markdown);
-                                setNotesStatus(`Editing "${note.title}".`);
-                              }}
-                            >
-                              Edit
-                            </button>
-                            <button
-                              type="button"
-                              className="nimi-molstar-btn nimi-molstar-btn-xs"
-                              onClick={() => {
-                                const md = `# ${note.title}\n\n- Entry: ${note.entryId}\n- Summary: ${note.metadataSummary}\n- Updated: ${note.updatedAt}\n\n${note.markdown}\n`;
-                                downloadMarkdownFile(`${sanitizeFilenamePart(note.title)}.md`, md);
-                              }}
-                            >
-                              Export .md
-                            </button>
-                            <button
-                              type="button"
-                              className="nimi-molstar-btn nimi-molstar-btn-danger nimi-molstar-btn-xs"
-                              disabled={notesBusy}
-                              onClick={() => void handleDeleteNote(note, !session.connected)}
-                            >
-                              Delete
-                            </button>
-                          </div>
-                        </article>
-                      );
-                    })}
+                    {nimiNotes.length > 0 && (
+                      <section className="nimi-molstar-notes-group" aria-label="Nimi PC saved notes">
+                        {guestNotes.length > 0 && (
+                          <div className="nimi-molstar-notes-group-title">Nimi PC ({nimiNotes.length})</div>
+                        )}
+                        {nimiNotes.map((note) => renderNoteCard(note, 'nimi-pc'))}
+                      </section>
+                    )}
+                    {guestNotes.length > 0 && (
+                      <section className="nimi-molstar-notes-group" aria-label="Local browser notes">
+                        {nimiNotes.length > 0 && (
+                          <div className="nimi-molstar-notes-group-title">This Browser ({guestNotes.length})</div>
+                        )}
+                        {guestNotes.map((note) => renderNoteCard(note, 'local'))}
+                      </section>
+                    )}
                   </div>
                 )}
               </>
