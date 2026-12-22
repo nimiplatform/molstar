@@ -20,19 +20,6 @@ export { isNimiConnectionRequiredResult, isNimiSlotReady, NIMI_CONNECTION_REQUIR
 
 export const SCIENTIST_SLOT_ID = 'scientist';
 
-const REVOCATION_REASON_CODES = new Set<string>([
-  'RUNTIME_CLIENT_SOURCE_PAUSED',
-  'RUNTIME_CLIENT_NOT_ADMITTED',
-  'SOURCE_NOT_ALLOWED',
-  'RUNTIME_CLIENT_CONTEXT_INVALID',
-  'PRIMARY_RUNTIME_BINDING_CHANGED',
-  'RUNTIME_CLIENT_SOURCE_CHANGED',
-]);
-
-export function isNimiRevocationReasonCode(reasonCode: string | null | undefined): boolean {
-  return typeof reasonCode === 'string' && REVOCATION_REASON_CODES.has(reasonCode);
-}
-
 export type RequireRuntimeFn = (options?: NimiRequireRuntimeOptions) => Promise<NimiRequireRuntimeResult>;
 
 export interface NimiSlotSummary {
@@ -194,7 +181,7 @@ function resolveMatchingWebViewKey(
   scope: NimiAppScope | null | undefined,
 ): string | null {
   const snapshot = shell?.snapshot;
-  const webView = snapshot?.webView;
+  const webView = snapshot?.view;
   const webViewKey = normalizeViewKey(webView?.viewKey);
   if (!webViewKey) return null;
   if (!scope) return webViewKey;
@@ -214,7 +201,7 @@ function resolveMatchingWebViewKey(
 }
 
 /**
- * Resolves the canonical stable viewKey enforcing `@nimiplatform/app-shell@0.27.0` precedence:
+ * Resolves the canonical stable viewKey enforcing `@nimiplatform/app-shell@0.28.0` precedence:
  * `explicitViewKey ?? matchingWebViewViewKey ?? scope?.viewKey ?? null`.
  * Never falls back to `snapshot.identity.viewKey` (distinct identity namespace).
  */
@@ -233,7 +220,7 @@ export function resolveStableViewKey(
 
 /**
  * Resolves the canonical viewKey for an active `NimiAppScope` (preferring matching Hosted Web
- * `webView.viewKey` over per-connection `scope.viewKey` so caches survive transient reconnects).
+ * `view.viewKey` over per-connection `scope.viewKey` so caches survive transient reconnects).
  */
 export function resolveNimiScopeViewKey(
   scope: NimiAppScope,
@@ -252,7 +239,7 @@ export function resolveNimiScopeViewKey(
 
 function resolveSnapshotViewKey(snapshot: NimiAppSessionSnapshot | undefined): string | null {
   if (!snapshot) return null;
-  const webViewKey = normalizeViewKey(snapshot.webView?.viewKey);
+  const webViewKey = normalizeViewKey(snapshot.view?.viewKey);
   if (webViewKey) return webViewKey;
   if (snapshot.runtime?.status === 'connected') {
     return normalizeViewKey(snapshot.runtime.scope?.viewKey);
@@ -266,8 +253,7 @@ function resolveIdentityViewKey(snapshot: NimiAppSessionSnapshot | undefined): s
 }
 
 function isSnapshotRevoked(snapshot: NimiAppSessionSnapshot | undefined): boolean {
-  if (!snapshot) return false;
-  return Boolean(snapshot.pendingRevocation) || isNimiRevocationReasonCode(snapshot.issue?.reasonCode);
+  return snapshot?.revoked === true;
 }
 
 /** Returns the active passive scope if connected, non-revoked, and non-aborted; never prompts or opens Nimi Center. */
@@ -565,7 +551,7 @@ export function attachNimiShell(shell: NimiShellElement): void {
   shell.addEventListener('nimi:state-change', (event) => {
     const snapshot = event.detail.snapshot;
 
-    // 1. Check pendingRevocation AND app-shell@0.27.0 revocation reason codes FIRST.
+    // A revoked session takes precedence over connection and sign-out events.
     // Revocation ticks must NEVER unlock revocationLocked or set hadAuthenticatedSession = true.
     if (isSnapshotRevoked(snapshot)) {
       applyRevocation(shell);

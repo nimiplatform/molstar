@@ -136,7 +136,7 @@ function makeFakeShell(
         status: initialScope ? 'signed-in' : 'signed-out',
         user: initialScope ? { displayName: 'Rosalind Franklin', handle: 'rosalind' } : null,
       },
-      pendingRevocation: false,
+      revoked: false,
     },
     getSlotState: vi.fn((slotId: string) => (slotId === SCIENTIST_SLOT_ID ? currentSlot : null)),
     addEventListener(type: string, listener: (event: Event) => void) {
@@ -961,12 +961,14 @@ describe('Nimi PC Saved Molecular Notes & Guest-Draft Isolation', () => {
     shell.scope = null;
     shell.emit('nimi:state-change', {
       snapshot: {
+        webView: null,
+        pendingRevocation: false,
         identity: { status: 'signed-out' },
         runtime: { status: 'disconnected', reason: 'signed-out' },
         busy: 'none',
         issue: null,
-        pendingRevocation: false,
-        webView: null,
+        revoked: false,
+        view: null,
       },
     });
     unsub();
@@ -977,7 +979,7 @@ describe('Nimi PC Saved Molecular Notes & Guest-Draft Isolation', () => {
   });
 });
 
-describe('@nimiplatform/app-shell@0.27.0 multi-namespace viewKey & revocation lifecycle', () => {
+describe('@nimiplatform/app-shell@0.28.0 multi-namespace viewKey & revocation lifecycle', () => {
   function makeSignedInIdentity(viewKey: string, displayName: string) {
     return {
       status: 'signed-in' as const,
@@ -990,12 +992,14 @@ describe('@nimiplatform/app-shell@0.27.0 multi-namespace viewKey & revocation li
   function makeAppShell027Mock(initialSnapshot?: NimiAppSessionSnapshot) {
     const listeners = new Map<string, Set<(event: Event) => void>>();
     const defaultSnapshot: NimiAppSessionSnapshot = {
+      webView: null,
+      pendingRevocation: false,
       identity: { status: 'signed-out' },
       runtime: { status: 'disconnected' },
       busy: 'none',
       issue: null,
-      pendingRevocation: false,
-      webView: null,
+      revoked: false,
+      view: null,
     };
     let currentSnapshot: NimiAppSessionSnapshot = initialSnapshot ?? defaultSnapshot;
     const slot = {
@@ -1018,7 +1022,7 @@ describe('@nimiplatform/app-shell@0.27.0 multi-namespace viewKey & revocation li
       get scope(): NimiAppScope | null {
         return currentSnapshot.runtime.status === 'connected'
           ? currentSnapshot.runtime.scope
-          : (currentSnapshot.webView?.scope ?? null);
+          : (currentSnapshot.view?.scope ?? null);
       },
       getSlotState: vi.fn((slotId: string) => (slotId === SCIENTIST_SLOT_ID ? slot : null)),
       addEventListener(type: string, listener: (event: Event) => void) {
@@ -1043,45 +1047,51 @@ describe('@nimiplatform/app-shell@0.27.0 multi-namespace viewKey & revocation li
     const { scope: connOther } = makeFakeScope('connection-9');
 
     const hostedWebShell = makeAppShell027Mock({
+      webView: null,
+      pendingRevocation: false,
       identity: makeSignedInIdentity('identity-1', 'Ada Lovelace'),
       runtime: { status: 'connected', scope: conn1 },
       busy: 'none',
       issue: null,
-      pendingRevocation: false,
-      webView: { viewKey: 'web-1-1', scope: conn1 },
+      revoked: false,
+      view: { viewKey: 'web-1-1', scope: conn1 },
     });
 
-    // Explicit viewKey wins over webView and scope
+    // Explicit viewKey wins over view and scope
     expect(resolveStableViewKey(hostedWebShell, conn1, 'explicit-view')).toBe('explicit-view');
-    // Matching webView.viewKey beats scope.viewKey
+    // Matching view.viewKey beats scope.viewKey
     expect(resolveStableViewKey(hostedWebShell, conn1)).toBe('web-1-1');
-    // Mismatched scope does NOT inherit another scope's webView.viewKey
+    // Mismatched scope does NOT inherit another scope's view.viewKey
     expect(resolveStableViewKey(hostedWebShell, connOther)).toBe('connection-9');
 
-    // Desktop (webView: null) falls back to scope.viewKey, never identity.viewKey
+    // Desktop uses scope.viewKey, never identity.viewKey
     const desktopShell = makeAppShell027Mock({
+      webView: null,
+      pendingRevocation: false,
       identity: makeSignedInIdentity('identity-1', 'Ada Lovelace'),
       runtime: { status: 'connected', scope: conn1 },
       busy: 'none',
       issue: null,
-      pendingRevocation: false,
-      webView: null,
+      revoked: false,
+      view: { viewKey: conn1.viewKey, scope: conn1 },
     });
     expect(resolveStableViewKey(desktopShell, conn1)).toBe('connection-1');
 
-    // Signed-in without webView or scope MUST return null (never identity.viewKey)
+    // Signed-in without view or scope MUST return null (never identity.viewKey)
     const signedInDisconnectedShell = makeAppShell027Mock({
+      webView: null,
+      pendingRevocation: false,
       identity: makeSignedInIdentity('identity-1', 'Ada Lovelace'),
       runtime: { status: 'disconnected' },
       busy: 'none',
       issue: null,
-      pendingRevocation: false,
-      webView: null,
+      revoked: false,
+      view: null,
     });
     expect(resolveStableViewKey(signedInDisconnectedShell, null)).toBeNull();
   });
 
-  it('keeps Desktop (webView: null) connected with ZERO self-wipe on paired nimi:scope-change + same-tick nimi:state-change', () => {
+  it('keeps Desktop (scope-backed view) connected with ZERO self-wipe on paired nimi:scope-change + same-tick nimi:state-change', () => {
     const shell = makeAppShell027Mock();
     attachNimiShell(shell as unknown as NimiShellElement);
 
@@ -1090,12 +1100,14 @@ describe('@nimiplatform/app-shell@0.27.0 multi-namespace viewKey & revocation li
 
     const { scope: conn1 } = makeFakeScope('connection-1');
     const desktopConnectedSnapshot: NimiAppSessionSnapshot = {
+      webView: null,
+      pendingRevocation: false,
       identity: makeSignedInIdentity('identity-1', 'Desktop User'),
       runtime: { status: 'connected', scope: conn1 },
       busy: 'none',
       issue: null,
-      pendingRevocation: false,
-      webView: null,
+      revoked: false,
+      view: { viewKey: conn1.viewKey, scope: conn1 },
     };
 
     shell.snapshot = desktopConnectedSnapshot;
@@ -1122,15 +1134,17 @@ describe('@nimiplatform/app-shell@0.27.0 multi-namespace viewKey & revocation li
     const identity1 = makeSignedInIdentity('identity-1', 'Rosalind Franklin');
 
     const initialConnectedSnapshot: NimiAppSessionSnapshot = {
+      webView: null,
+      pendingRevocation: false,
       identity: identity1,
       runtime: { status: 'connected', scope: conn1 },
       busy: 'none',
       issue: null,
-      pendingRevocation: false,
-      webView: { viewKey: 'web-1-1', scope: conn1 },
+      revoked: false,
+      view: { viewKey: 'web-1-1', scope: conn1 },
     };
 
-    // Attach already-connected Hosted Web shell (exercises syncFromShell webView precedence too)
+    // Attach already-connected Hosted Web shell (exercises syncFromShell view precedence too)
     const shell = makeAppShell027Mock(initialConnectedSnapshot);
     attachNimiShell(shell as unknown as NimiShellElement);
 
@@ -1172,15 +1186,17 @@ describe('@nimiplatform/app-shell@0.27.0 multi-namespace viewKey & revocation li
     expect(passiveBefore.viewKey).toBe('web-1-1');
     expect(passiveBefore.items).toHaveLength(1);
 
-    // Retained transient disconnect: webView stays 'web-1-1', scope becomes null
+    // Retained transient disconnect: view stays 'web-1-1', scope becomes null
     ctrl1.abort('transient-disconnect');
     const recoveringSnapshot: NimiAppSessionSnapshot = {
+      webView: null,
+      pendingRevocation: false,
       identity: identity1,
       runtime: { status: 'recovering' },
       busy: 'none',
       issue: null,
-      pendingRevocation: false,
-      webView: { viewKey: 'web-1-1', scope: null },
+      revoked: false,
+      view: { viewKey: 'web-1-1', scope: null },
     };
     shell.snapshot = recoveringSnapshot;
     shell.emit('nimi:disconnected', { manual: false, retained: true });
@@ -1197,15 +1213,17 @@ describe('@nimiplatform/app-shell@0.27.0 multi-namespace viewKey & revocation li
     expect(getNimiSessionState().viewKey).toBe('web-1-1');
     expect(getCachedNimiNotes('web-1-1')).toHaveLength(1);
 
-    // Reconnect under same webView 'web-1-1' with new runtime scope 'connection-2'
+    // Reconnect under same view 'web-1-1' with new runtime scope 'connection-2'
     const { scope: conn2 } = makeFakeScope('connection-2', { storage });
     const reconnectedSnapshot: NimiAppSessionSnapshot = {
+      webView: null,
+      pendingRevocation: false,
       identity: identity1,
       runtime: { status: 'connected', scope: conn2 },
       busy: 'none',
       issue: null,
-      pendingRevocation: false,
-      webView: { viewKey: 'web-1-1', scope: conn2 },
+      revoked: false,
+      view: { viewKey: 'web-1-1', scope: conn2 },
     };
     shell.snapshot = reconnectedSnapshot;
     shell.emit('nimi:scope-change', {
@@ -1234,12 +1252,14 @@ describe('@nimiplatform/app-shell@0.27.0 multi-namespace viewKey & revocation li
     const storage1 = makeFakeJsonStorage();
     const { scope: conn1, controller: ctrl1 } = makeFakeScope('connection-1', { storage: storage1 });
     const snapshot1: NimiAppSessionSnapshot = {
+      webView: null,
+      pendingRevocation: false,
       identity: makeSignedInIdentity('identity-1', 'Account One'),
       runtime: { status: 'connected', scope: conn1 },
       busy: 'none',
       issue: null,
-      pendingRevocation: false,
-      webView: { viewKey: 'web-1-1', scope: conn1 },
+      revoked: false,
+      view: { viewKey: 'web-1-1', scope: conn1 },
     };
 
     const shell = makeAppShell027Mock(snapshot1);
@@ -1264,12 +1284,14 @@ describe('@nimiplatform/app-shell@0.27.0 multi-namespace viewKey & revocation li
     const storage2 = makeFakeJsonStorage();
     const { scope: conn2 } = makeFakeScope('connection-2', { storage: storage2 });
     const snapshot2: NimiAppSessionSnapshot = {
+      webView: null,
+      pendingRevocation: false,
       identity: makeSignedInIdentity('identity-2', 'Account Two'),
       runtime: { status: 'connected', scope: conn2 },
       busy: 'none',
       issue: null,
-      pendingRevocation: false,
-      webView: { viewKey: 'web-2-1', scope: conn2 },
+      revoked: false,
+      view: { viewKey: 'web-2-1', scope: conn2 },
     };
 
     shell.snapshot = snapshot2;
@@ -1291,18 +1313,20 @@ describe('@nimiplatform/app-shell@0.27.0 multi-namespace viewKey & revocation li
     expect(getCachedNimiNotes('web-2-1')).toEqual([]);
   });
 
-  it('latches revocation, deduplicates notifyCleared across nimi:revoked + nimi:scope-change + nimi:state-change (pendingRevocation & reasonCode), and unlocks on nimi:state-change-only explicit signed-out after revoked or manual-disconnect', async () => {
+  it('latches revocation, deduplicates notifyCleared across nimi:revoked + nimi:scope-change + nimi:state-change (revoked & reasonCode), and unlocks on nimi:state-change-only explicit signed-out after revoked or manual-disconnect', async () => {
     const storage = makeFakeJsonStorage();
     const { scope: conn1, controller: ctrl1 } = makeFakeScope('connection-1', { storage });
     const identity1 = makeSignedInIdentity('identity-1', 'Rosalind Franklin');
 
     const connectedSnapshot: NimiAppSessionSnapshot = {
+      webView: null,
+      pendingRevocation: false,
       identity: identity1,
       runtime: { status: 'connected', scope: conn1 },
       busy: 'none',
       issue: null,
-      pendingRevocation: false,
-      webView: { viewKey: 'web-1-1', scope: conn1 },
+      revoked: false,
+      view: { viewKey: 'web-1-1', scope: conn1 },
     };
 
     const shell = makeAppShell027Mock(connectedSnapshot);
@@ -1322,15 +1346,17 @@ describe('@nimiplatform/app-shell@0.27.0 multi-namespace viewKey & revocation li
     const clearedSpy = vi.fn();
     const unsub = onNimiSessionCleared(clearedSpy);
 
-    // 1. Revocation tick: nimi:revoked + same-tick nimi:scope-change (revoked) + same-tick nimi:state-change (pendingRevocation: true)
+    // 1. Revocation tick: nimi:revoked + same-tick nimi:scope-change (revoked) + same-tick nimi:state-change (revoked: true)
     ctrl1.abort('revoked');
     const pendingRevocationSnapshot: NimiAppSessionSnapshot = {
+      webView: null,
+      pendingRevocation: false,
       identity: { status: 'signed-out' },
       runtime: { status: 'disconnected' },
       busy: 'none',
       issue: null,
-      pendingRevocation: true,
-      webView: null,
+      revoked: true,
+      view: null,
     };
     shell.snapshot = pendingRevocationSnapshot;
     shell.emit('nimi:revoked', { reasonCode: 'RUNTIME_CLIENT_SOURCE_PAUSED' });
@@ -1353,6 +1379,8 @@ describe('@nimiplatform/app-shell@0.27.0 multi-namespace viewKey & revocation li
 
     // A follow-up revocation reasonCode tick with identity still 'signed-in' MUST stay locked and NOT re-notify or unlock
     const pausedSourceSnapshot: NimiAppSessionSnapshot = {
+      webView: null,
+      pendingRevocation: false,
       identity: identity1,
       runtime: { status: 'unavailable' },
       busy: 'none',
@@ -1361,8 +1389,8 @@ describe('@nimiplatform/app-shell@0.27.0 multi-namespace viewKey & revocation li
         message: 'App source paused in Nimi Home.',
         reasonCode: 'RUNTIME_CLIENT_SOURCE_PAUSED',
       },
-      pendingRevocation: false,
-      webView: null,
+      revoked: true,
+      view: null,
     };
     shell.snapshot = pausedSourceSnapshot;
     shell.emit('nimi:state-change', { snapshot: pausedSourceSnapshot });
@@ -1371,14 +1399,16 @@ describe('@nimiplatform/app-shell@0.27.0 multi-namespace viewKey & revocation li
     expect(isNimiRevocationLocked()).toBe(true);
     expect(getNimiSessionState().revoked).toBe(true);
 
-    // Explicit signed-out tick while pendingRevocation is STILL true MUST remain locked
+    // Explicit signed-out tick while revoked is STILL true MUST remain locked
     const signOutStillPendingRevocation: NimiAppSessionSnapshot = {
+      webView: null,
+      pendingRevocation: false,
       identity: { status: 'signed-out' },
       runtime: { status: 'disconnected', reason: 'signed-out' },
       busy: 'none',
       issue: null,
-      pendingRevocation: true,
-      webView: null,
+      revoked: true,
+      view: null,
     };
     shell.snapshot = signOutStillPendingRevocation;
     shell.emit('nimi:state-change', { snapshot: signOutStillPendingRevocation });
@@ -1387,14 +1417,16 @@ describe('@nimiplatform/app-shell@0.27.0 multi-namespace viewKey & revocation li
     expect(getNimiSessionState().revoked).toBe(true);
     expect(clearedSpy).toHaveBeenCalledTimes(1);
 
-    // 2. nimi:state-change-only explicit signed-out AFTER revoked (with pendingRevocation: false) unlocks & cleans up
+    // 2. nimi:state-change-only explicit signed-out AFTER revoked (with revoked: false) unlocks & cleans up
     const explicitSignedOutSnapshot: NimiAppSessionSnapshot = {
+      webView: null,
+      pendingRevocation: false,
       identity: { status: 'signed-out' },
       runtime: { status: 'disconnected', reason: 'signed-out' },
       busy: 'none',
       issue: null,
-      pendingRevocation: false,
-      webView: null,
+      revoked: false,
+      view: null,
     };
     shell.snapshot = explicitSignedOutSnapshot;
     shell.emit('nimi:state-change', { snapshot: explicitSignedOutSnapshot });
@@ -1413,12 +1445,14 @@ describe('@nimiplatform/app-shell@0.27.0 multi-namespace viewKey & revocation li
     // 3. Reconnect, then manual-disconnect, then nimi:state-change-only explicit signed-out
     const { scope: conn2, controller: ctrl2 } = makeFakeScope('connection-2', { storage });
     const reconnectedSnapshot: NimiAppSessionSnapshot = {
+      webView: null,
+      pendingRevocation: false,
       identity: identity1,
       runtime: { status: 'connected', scope: conn2 },
       busy: 'none',
       issue: null,
-      pendingRevocation: false,
-      webView: { viewKey: 'web-1-1', scope: conn2 },
+      revoked: false,
+      view: { viewKey: 'web-1-1', scope: conn2 },
     };
     shell.snapshot = reconnectedSnapshot;
     shell.emit('nimi:scope-change', {
@@ -1434,12 +1468,14 @@ describe('@nimiplatform/app-shell@0.27.0 multi-namespace viewKey & revocation li
     // Manual disconnect clears scope/viewKey and sets hadAuthenticatedSession = false
     ctrl2.abort('manual-disconnect');
     const manualDisconnectSnapshot: NimiAppSessionSnapshot = {
+      webView: null,
+      pendingRevocation: false,
       identity: identity1,
       runtime: { status: 'disconnected', reason: 'manual-disconnect' },
       busy: 'none',
       issue: null,
-      pendingRevocation: false,
-      webView: null,
+      revoked: false,
+      view: null,
     };
     shell.snapshot = manualDisconnectSnapshot;
     shell.emit('nimi:scope-change', {

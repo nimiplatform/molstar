@@ -67,7 +67,7 @@ function makeFakeOverlayShell(initialScope: NimiAppScope | null) {
         status: initialScope ? 'signed-in' : 'signed-out',
         user: initialScope ? { displayName: 'Linus Pauling', handle: 'pauling' } : null,
       },
-      pendingRevocation: false,
+      revoked: false,
     },
     getSlotState: vi.fn((slotId: string) =>
       slotId === SCIENTIST_SLOT_ID
