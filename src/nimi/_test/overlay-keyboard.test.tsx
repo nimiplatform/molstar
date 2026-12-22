@@ -2,7 +2,7 @@
 import type { Viewer } from '@molstar/viewer/app';
 import type { NimiAppScope, NimiRequireRuntimeResult, NimiShellElement } from '@nimiplatform/app-shell';
 import type { NimiJsonValue } from '@nimiplatform/sdk/contracts';
-import React, { act } from 'react';
+import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BehaviorSubject, Subject } from 'rxjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -45,6 +45,7 @@ function createMockViewer(): Viewer {
         },
       },
     },
+    loadStructureFromUrl: vi.fn(async () => undefined),
     loadPdb: vi.fn(async () => undefined),
     loadAlphaFoldDb: vi.fn(async () => undefined),
   } as unknown as Viewer;
@@ -358,6 +359,53 @@ describe('NimiWorkbenchOverlay non-intrusive contract, keyboard isolation, and d
     expect(mountNode.textContent).not.toContain('Private Nimi PC Heme Note');
     expect(mountNode.textContent).toContain('Local Browser Draft');
     expect(noteTextarea.value).toBe('Unsaved active site draft');
+
+    await act(async () => {
+      root.unmount();
+    });
+  });
+
+  it('loads bundled offline sample structures via loadStructureFromUrl without external PDB fetch even when AI slot is unconfigured', async () => {
+    const requireSpy = vi.fn(async () => ({
+      ok: false as const,
+      reason: 'slot-unconfigured' as const,
+      reasonCode: NIMI_CONNECTION_REQUIRED_REASON_CODE,
+      prompted: true,
+      slotId: SCIENTIST_SLOT_ID,
+    }));
+    setRequireRuntimeOverride(requireSpy);
+
+    const viewer = createMockViewer();
+    mountNode = document.createElement('div');
+    document.body.appendChild(mountNode);
+    const root = createRoot(mountNode);
+
+    await act(async () => {
+      root.render(<NimiWorkbenchOverlay viewer={viewer} />);
+    });
+
+    const aiBtn = mountNode.querySelector('button.nimi-molstar-pill-primary') as HTMLButtonElement;
+    await act(async () => {
+      aiBtn.click();
+    });
+
+    const crambinBtn = [...mountNode.querySelectorAll('button.nimi-molstar-starter-btn')].find((b) =>
+      b.textContent?.includes('1CRN Crambin'),
+    ) as HTMLButtonElement | undefined;
+    expect(crambinBtn).toBeDefined();
+
+    await act(async () => {
+      crambinBtn!.click();
+    });
+
+    expect(viewer.loadStructureFromUrl).toHaveBeenCalledWith(
+      expect.stringContaining('1crn'),
+      'mmcif',
+      false,
+      { label: '1CRN Crambin' },
+    );
+    expect(viewer.loadPdb).not.toHaveBeenCalled();
+    expect(requireSpy).not.toHaveBeenCalled();
 
     await act(async () => {
       root.unmount();

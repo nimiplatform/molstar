@@ -5,6 +5,7 @@ import { nimiAppVitePlugin } from '@nimiplatform/app-tools/vite';
 import { defaultClientConditions, defineConfig, type Plugin } from 'vite';
 
 const repoRoot = dirname(fileURLToPath(import.meta.url));
+const pkg = JSON.parse(fs.readFileSync(resolve(repoRoot, 'package.json'), 'utf8')) as { version?: string };
 const molstarVersion = JSON.parse(fs.readFileSync(resolve(repoRoot, 'version.json'), 'utf8')).version as string;
 
 /**
@@ -33,12 +34,15 @@ function molstarBrowserBuiltinsPlugin(): Plugin {
 }
 
 export default defineConfig(({ mode }) => {
-  const isWebCarrier = mode === 'web' || mode === 'web-release' || process.env.NIMI_APP_CARRIER === 'web';
+  const isWebRelease = mode === 'web-release';
+  const isWebCarrier = mode === 'web' || isWebRelease || process.env.NIMI_APP_CARRIER === 'web';
   const outDir = resolve(repoRoot, isWebCarrier ? 'dist-web' : 'dist/renderer');
+  const releaseVersion = process.env.NIMI_WEB_VERSION?.trim() || pkg.version?.trim() || '0.0.0';
+  const assetPrefix = isWebRelease ? `_releases/${releaseVersion}/assets` : 'assets';
 
   return {
     root: repoRoot,
-    base: './',
+    base: isWebCarrier ? '/' : './',
     publicDir: false,
     resolve: {
       conditions: ['molstar-src', ...defaultClientConditions],
@@ -59,9 +63,24 @@ export default defineConfig(({ mode }) => {
       port: process.env.PORT ? Number(process.env.PORT) : 4413,
       strictPort: true,
     },
+    worker: {
+      format: 'es' as const,
+      ...(isWebRelease
+        ? {
+            rollupOptions: {
+              output: {
+                entryFileNames: `${assetPrefix}/[name]-[hash].js`,
+                chunkFileNames: `${assetPrefix}/[name]-[hash].js`,
+                assetFileNames: `${assetPrefix}/[name]-[hash][extname]`,
+              },
+            },
+          }
+        : {}),
+    },
     build: {
       outDir,
       emptyOutDir: true,
+      assetsDir: assetPrefix,
       target: 'es2022',
       sourcemap: false,
       rollupOptions: {
@@ -74,6 +93,7 @@ export default defineConfig(({ mode }) => {
       molstarBrowserBuiltinsPlugin(),
       nimiAppVitePlugin({
         root: repoRoot,
+        ...(isWebRelease ? { release: true } : {}),
         ...(isWebCarrier ? { env: { NIMI_APP_CARRIER: 'web' } } : {}),
       }),
     ],

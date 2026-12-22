@@ -1,11 +1,20 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { OrderedSet } from '@molstar/core/data/int';
 import { StructureElement } from '@molstar/model/model/structure';
 import { PluginContext } from '@molstar/plugin/context';
 import { DefaultPluginSpec } from '@molstar/plugin/default-spec';
+import { PluginState } from '@molstar/plugin/state';
 import { createViewerRegistry } from '@molstar/viewer/registry';
-import type { NimiAppScope, NimiRequireRuntimeResult, NimiShellElement } from '@nimiplatform/app-shell';
+import type {
+  NimiAppScope,
+  NimiAppSessionSnapshot,
+  NimiRequireRuntimeResult,
+  NimiShellElement,
+} from '@nimiplatform/app-shell';
 import type { NimiLocalAppTextTurnEvent } from '@nimiplatform/sdk/app';
-import type { NimiJsonValue } from '@nimiplatform/sdk/contracts';
+import type { NimiJsonObject, NimiJsonValue } from '@nimiplatform/sdk/contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   clearGuestNotes,
@@ -22,16 +31,25 @@ import {
 import {
   attachNimiShell,
   getNimiSessionState,
+  getPassiveNimiScope,
   initNimiLifecycle,
+  isNimiRevocationLocked,
   isNimiSlotReady,
   isScientistSlotReady,
   NIMI_CONNECTION_REQUIRED_REASON_CODE,
   onNimiSessionCleared,
   resetNimiLifecycleForTests,
+  resolveNimiScopeViewKey,
+  resolveStableViewKey,
   SCIENTIST_SLOT_ID,
   setRequireRuntimeOverride,
   shouldClearOnScopeLoss,
 } from '../runtime.js';
+import {
+  BUNDLED_SAMPLE_STRUCTURES,
+  findBundledSampleByKey,
+  findBundledSampleByReloadId,
+} from '../sample-structures.js';
 import { formatTutorMarkdownExport, streamScientistTurn } from '../scientist-client.js';
 import {
   extractLiveStructureContext,
@@ -364,6 +382,93 @@ describe('Live Mol* structure context extraction', () => {
       reloadId: null,
     });
   });
+
+  it('loads bundled offline sample structures into PluginContext with zero network calls and reproducible state snapshots', async () => {
+    const fetchSpy = vi.fn(() => {
+      throw new Error('Unexpected external network fetch during offline sample inspection');
+    });
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+    const sampleFiles: ReadonlyArray<{
+      key: string;
+      relPath: string;
+      isBinary: boolean;
+      expectedEntryId: string;
+      expectedSourceKind: 'pdb' | 'alphafold';
+      expectedLigand?: string;
+      expectAlphaFold?: boolean;
+    }> = [
+      { key: '1crn', relPath: 'data/examples/1crn.cif', isBinary: false, expectedEntryId: '1CRN', expectedSourceKind: 'pdb' },
+      {
+        key: '1cbs',
+        relPath: 'data/examples/1cbs_full.bcif',
+        isBinary: true,
+        expectedEntryId: '1CBS',
+        expectedSourceKind: 'pdb',
+        expectedLigand: 'REA',
+      },
+      {
+        key: 'p04637',
+        relPath: 'data/examples/AF-P04637-F1-model_v6.bcif',
+        isBinary: true,
+        expectedEntryId: 'AF-P04637-F1',
+        expectedSourceKind: 'alphafold',
+        expectAlphaFold: true,
+      },
+      {
+        key: '1bna',
+        relPath: 'data/examples/1bna_confal_pyramids.cif',
+        isBinary: false,
+        expectedEntryId: '1BNA',
+        expectedSourceKind: 'pdb',
+      },
+    ];
+
+    expect(BUNDLED_SAMPLE_STRUCTURES).toHaveLength(4);
+    expect(findBundledSampleByKey('1crn')?.entryId).toBe('1CRN');
+    expect(findBundledSampleByReloadId('alphafold', 'P04637')?.key).toBe('p04637');
+
+    for (const sample of sampleFiles) {
+      const plugin = new PluginContext({ ...DefaultPluginSpec(), registry: createViewerRegistry(undefined) });
+      await plugin.init();
+      try {
+        const absPath = path.join(repoRoot, sample.relPath);
+        const raw = sample.isBinary ? new Uint8Array(fs.readFileSync(absPath)) : fs.readFileSync(absPath, 'utf8');
+        const data = await plugin.builders.data.rawData({ data: raw, label: sample.key });
+        const trajectory = await plugin.builders.structure.parseTrajectory(data, 'mmcif');
+        await plugin.builders.structure.hierarchy.applyPreset(trajectory, 'default');
+
+        const ctx = extractLiveStructureContext(plugin);
+        expect(ctx.structures).toHaveLength(1);
+        const summary = ctx.structures[0];
+        expect(summary.entryId.toUpperCase()).toContain(sample.expectedEntryId.split('-')[0]);
+        expect(summary.sourceKind).toBe(sample.expectedSourceKind);
+        expect(summary.polymerChains.length).toBeGreaterThanOrEqual(1);
+        if (sample.expectedLigand) {
+          expect(summary.ligands.map((l) => l.compId)).toContain(sample.expectedLigand);
+        }
+        if (sample.expectAlphaFold) {
+          expect(summary.hasAlphaFoldPlddt).toBe(true);
+          expect(summary.reloadId).toBe('P04637');
+        }
+
+        // Verify state snapshot capture/validation works cleanly offline for representation/selection reproducibility.
+        const snapshot = plugin.state.getSnapshot({
+          camera: false,
+          canvas3d: false,
+          canvas3dContext: false,
+          structureSelection: true,
+        });
+        expect(snapshot.data?.tree?.transforms?.length ?? 0).toBeGreaterThan(1);
+        expect(() => PluginState.validateSnapshotTransformers(snapshot)).not.toThrow();
+      } finally {
+        plugin.dispose();
+      }
+    }
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
 });
 
 describe('Nimi AI Structural Tutor (scientist slot)', () => {
@@ -391,6 +496,25 @@ describe('Nimi AI Structural Tutor (scientist slot)', () => {
     });
     expect(result).toEqual({ ok: false, blocked: true, reason: 'disconnected' });
     expect(deltas).toEqual([]);
+  });
+
+  it('returns blocked cleanly without throwing when AI slot is unconfigured', async () => {
+    const requireSpy = vi.fn(async () => ({
+      ok: false as const,
+      reason: 'slot-unconfigured' as const,
+      reasonCode: NIMI_CONNECTION_REQUIRED_REASON_CODE,
+      prompted: true,
+      slotId: SCIENTIST_SLOT_ID,
+    }));
+    setRequireRuntimeOverride(requireSpy);
+
+    const result = await streamScientistTurn({
+      mode: 'explain',
+      context: SAMPLE_CONTEXT,
+      onDelta: () => undefined,
+    });
+
+    expect(result).toEqual({ ok: false, blocked: true, reason: 'slot-unconfigured' });
   });
 
   it('streams grounded explanations through scope.client.ai.text.streamTurn with live structure metadata', async () => {
@@ -770,5 +894,578 @@ describe('Nimi PC Saved Molecular Notes & Guest-Draft Isolation', () => {
     expect(getNimiSessionState().viewKey).toBeNull();
     expect(getCachedNimiNotes()).toEqual([]);
     expect(readGuestNotes()).toHaveLength(1);
+  });
+
+  it('clears private caches on session-changed, explicit signed-out state-change, and guards in-flight passive reads across account switch', async () => {
+    expect(shouldClearOnScopeLoss({ retained: false, reason: 'session-changed' })).toBe(true);
+    expect(shouldClearOnScopeLoss({ reason: 'session-changed' })).toBe(true);
+    expect(shouldClearOnScopeLoss({ retained: false, reason: 'manual-disconnect' })).toBe(true);
+    expect(shouldClearOnScopeLoss({ retained: true, reason: 'manual-disconnect' })).toBe(false);
+
+    let resolveReadA!: (doc: { value: NimiJsonObject; sizeBytes: number }) => void;
+    const slowStorageA = makeFakeJsonStorage();
+    slowStorageA.readJson.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveReadA = resolve;
+        }),
+    );
+
+    const { scope: scopeA, controller: controllerA } = makeFakeScope('acct-race-a', { storage: slowStorageA });
+    const shell = makeFakeShell(scopeA);
+    attachNimiShell(shell as unknown as NimiShellElement);
+
+    const pendingReadA = listNimiNotesPassive();
+
+    // Account switches to acct-race-b while Account A's passive read is still in flight
+    controllerA.abort('account-switched');
+    const { scope: scopeB } = makeFakeScope('acct-race-b');
+    shell.scope = scopeB;
+    shell.emit('nimi:scope-change', {
+      scope: scopeB,
+      viewKey: 'acct-race-b',
+      retained: false,
+      reason: 'connected',
+    });
+
+    resolveReadA({
+      value: {
+        format: 'molstar.nimi-notes/v1',
+        revision: 1,
+        updatedAt: '2026-12-20T00:00:00.000Z',
+        items: [
+          {
+            id: 'stale-a',
+            title: 'Stale Account A Note',
+            entryId: '1CRN',
+            sourceKind: 'pdb',
+            reloadId: '1CRN',
+            metadataSummary: 'Crambin',
+            markdown: 'Must never appear under Account B',
+            createdAt: '2026-12-20T00:00:00.000Z',
+            updatedAt: '2026-12-20T00:00:00.000Z',
+          },
+        ],
+      },
+      sizeBytes: 256,
+    });
+
+    const staleResult = await pendingReadA;
+    expect(staleResult.connected).toBe(false);
+    expect(getCachedNimiNotes()).toEqual([]);
+    expect(getCachedNimiNotes('acct-race-b')).toEqual([]);
+
+    // Explicit signed-out via nimi:state-change also clears authenticated state cleanly
+    const clearedSpy = vi.fn();
+    const unsub = onNimiSessionCleared(clearedSpy);
+    shell.scope = null;
+    shell.emit('nimi:state-change', {
+      snapshot: {
+        identity: { status: 'signed-out' },
+        runtime: { status: 'disconnected', reason: 'signed-out' },
+        busy: 'none',
+        issue: null,
+        pendingRevocation: false,
+        webView: null,
+      },
+    });
+    unsub();
+
+    expect(clearedSpy).toHaveBeenCalledWith('Nimi session signed out');
+    expect(getNimiSessionState().connected).toBe(false);
+    expect(getNimiSessionState().viewKey).toBeNull();
+  });
+});
+
+describe('@nimiplatform/app-shell@0.27.0 multi-namespace viewKey & revocation lifecycle', () => {
+  function makeSignedInIdentity(viewKey: string, displayName: string) {
+    return {
+      status: 'signed-in' as const,
+      user: { displayName, handle: displayName.toLowerCase().replace(/\s+/g, '') },
+      viewKey,
+      signal: new AbortController().signal,
+    };
+  }
+
+  function makeAppShell027Mock(initialSnapshot?: NimiAppSessionSnapshot) {
+    const listeners = new Map<string, Set<(event: Event) => void>>();
+    const defaultSnapshot: NimiAppSessionSnapshot = {
+      identity: { status: 'signed-out' },
+      runtime: { status: 'disconnected' },
+      busy: 'none',
+      issue: null,
+      pendingRevocation: false,
+      webView: null,
+    };
+    let currentSnapshot: NimiAppSessionSnapshot = initialSnapshot ?? defaultSnapshot;
+    const slot = {
+      slotId: SCIENTIST_SLOT_ID,
+      capabilityContract: 'text.generate',
+      label: 'AI Tutor',
+      modelName: 'test-bio-llm',
+      source: 'cloud' as const,
+      posture: 'cloud-configured',
+      ready: true,
+    };
+
+    const shell = {
+      get snapshot(): NimiAppSessionSnapshot {
+        return currentSnapshot;
+      },
+      set snapshot(next: NimiAppSessionSnapshot) {
+        currentSnapshot = next;
+      },
+      get scope(): NimiAppScope | null {
+        return currentSnapshot.runtime.status === 'connected'
+          ? currentSnapshot.runtime.scope
+          : (currentSnapshot.webView?.scope ?? null);
+      },
+      getSlotState: vi.fn((slotId: string) => (slotId === SCIENTIST_SLOT_ID ? slot : null)),
+      addEventListener(type: string, listener: (event: Event) => void) {
+        let set = listeners.get(type);
+        if (!set) listeners.set(type, (set = new Set()));
+        set.add(listener);
+      },
+      removeEventListener(type: string, listener: (event: Event) => void) {
+        listeners.get(type)?.delete(listener);
+      },
+      emit(type: string, detail: unknown) {
+        for (const listener of listeners.get(type) ?? []) {
+          listener({ type, detail } as unknown as Event);
+        }
+      },
+    };
+    return shell;
+  }
+
+  it('enforces resolveStableViewKey precedence (explicit > matchingWebView > scope.viewKey > null) and never falls back to identity.viewKey', () => {
+    const { scope: conn1 } = makeFakeScope('connection-1');
+    const { scope: connOther } = makeFakeScope('connection-9');
+
+    const hostedWebShell = makeAppShell027Mock({
+      identity: makeSignedInIdentity('identity-1', 'Ada Lovelace'),
+      runtime: { status: 'connected', scope: conn1 },
+      busy: 'none',
+      issue: null,
+      pendingRevocation: false,
+      webView: { viewKey: 'web-1-1', scope: conn1 },
+    });
+
+    // Explicit viewKey wins over webView and scope
+    expect(resolveStableViewKey(hostedWebShell, conn1, 'explicit-view')).toBe('explicit-view');
+    // Matching webView.viewKey beats scope.viewKey
+    expect(resolveStableViewKey(hostedWebShell, conn1)).toBe('web-1-1');
+    // Mismatched scope does NOT inherit another scope's webView.viewKey
+    expect(resolveStableViewKey(hostedWebShell, connOther)).toBe('connection-9');
+
+    // Desktop (webView: null) falls back to scope.viewKey, never identity.viewKey
+    const desktopShell = makeAppShell027Mock({
+      identity: makeSignedInIdentity('identity-1', 'Ada Lovelace'),
+      runtime: { status: 'connected', scope: conn1 },
+      busy: 'none',
+      issue: null,
+      pendingRevocation: false,
+      webView: null,
+    });
+    expect(resolveStableViewKey(desktopShell, conn1)).toBe('connection-1');
+
+    // Signed-in without webView or scope MUST return null (never identity.viewKey)
+    const signedInDisconnectedShell = makeAppShell027Mock({
+      identity: makeSignedInIdentity('identity-1', 'Ada Lovelace'),
+      runtime: { status: 'disconnected' },
+      busy: 'none',
+      issue: null,
+      pendingRevocation: false,
+      webView: null,
+    });
+    expect(resolveStableViewKey(signedInDisconnectedShell, null)).toBeNull();
+  });
+
+  it('keeps Desktop (webView: null) connected with ZERO self-wipe on paired nimi:scope-change + same-tick nimi:state-change', () => {
+    const shell = makeAppShell027Mock();
+    attachNimiShell(shell as unknown as NimiShellElement);
+
+    const clearedSpy = vi.fn();
+    const unsub = onNimiSessionCleared(clearedSpy);
+
+    const { scope: conn1 } = makeFakeScope('connection-1');
+    const desktopConnectedSnapshot: NimiAppSessionSnapshot = {
+      identity: makeSignedInIdentity('identity-1', 'Desktop User'),
+      runtime: { status: 'connected', scope: conn1 },
+      busy: 'none',
+      issue: null,
+      pendingRevocation: false,
+      webView: null,
+    };
+
+    shell.snapshot = desktopConnectedSnapshot;
+    shell.emit('nimi:scope-change', {
+      scope: conn1,
+      viewKey: 'connection-1',
+      retained: false,
+      reason: 'connected',
+    });
+    shell.emit('nimi:state-change', { snapshot: desktopConnectedSnapshot });
+    unsub();
+
+    expect(clearedSpy).not.toHaveBeenCalled();
+    expect(getNimiSessionState().connected).toBe(true);
+    expect(getNimiSessionState().viewKey).toBe('connection-1');
+    expect(getNimiSessionState().revoked).toBe(false);
+    expect(getPassiveNimiScope()).toBe(conn1);
+    expect(resolveNimiScopeViewKey(conn1)).toBe('connection-1');
+  });
+
+  it('preserves Hosted Web session and retained Nimi notes across connect (web-1-1/connection-1) -> transient-disconnect -> reconnect (connection-2) with ZERO false clears', async () => {
+    const storage = makeFakeJsonStorage();
+    const { scope: conn1, controller: ctrl1 } = makeFakeScope('connection-1', { storage });
+    const identity1 = makeSignedInIdentity('identity-1', 'Rosalind Franklin');
+
+    const initialConnectedSnapshot: NimiAppSessionSnapshot = {
+      identity: identity1,
+      runtime: { status: 'connected', scope: conn1 },
+      busy: 'none',
+      issue: null,
+      pendingRevocation: false,
+      webView: { viewKey: 'web-1-1', scope: conn1 },
+    };
+
+    // Attach already-connected Hosted Web shell (exercises syncFromShell webView precedence too)
+    const shell = makeAppShell027Mock(initialConnectedSnapshot);
+    attachNimiShell(shell as unknown as NimiShellElement);
+
+    expect(getNimiSessionState().connected).toBe(true);
+    expect(getNimiSessionState().viewKey).toBe('web-1-1');
+    expect(resolveNimiScopeViewKey(conn1)).toBe('web-1-1');
+
+    const clearedSpy = vi.fn();
+    const unsub = onNimiSessionCleared(clearedSpy);
+
+    // Same-tick nimi:scope-change + nimi:state-change on initial Hosted Web connect -> zero clears
+    shell.emit('nimi:scope-change', {
+      scope: conn1,
+      viewKey: 'web-1-1',
+      retained: false,
+      reason: 'connected',
+    });
+    shell.emit('nimi:state-change', { snapshot: initialConnectedSnapshot });
+    expect(clearedSpy).not.toHaveBeenCalled();
+    expect(getNimiSessionState().connected).toBe(true);
+    expect(getNimiSessionState().viewKey).toBe('web-1-1');
+
+    // Save a note under Hosted Web connection-1 -> cachedState.viewKey MUST be canonical 'web-1-1'
+    setRequireRuntimeOverride(async () => ({ ok: true as const, scope: conn1 }));
+    const saved = await saveNoteToNimiPc({
+      title: 'Hosted Web Heme Note',
+      entryId: '4HHB',
+      sourceKind: 'pdb',
+      reloadId: '4HHB',
+      metadataSummary: '1.74 Å · Ligands: HEM',
+      markdown: 'Retained across transient reconnect.',
+    });
+    expect(saved.status).toBe('saved');
+    expect(getCachedNimiNotes('web-1-1')).toHaveLength(1);
+    expect(getCachedNimiNotes('connection-1')).toEqual([]);
+
+    const passiveBefore = await listNimiNotesPassive();
+    expect(passiveBefore.connected).toBe(true);
+    expect(passiveBefore.viewKey).toBe('web-1-1');
+    expect(passiveBefore.items).toHaveLength(1);
+
+    // Retained transient disconnect: webView stays 'web-1-1', scope becomes null
+    ctrl1.abort('transient-disconnect');
+    const recoveringSnapshot: NimiAppSessionSnapshot = {
+      identity: identity1,
+      runtime: { status: 'recovering' },
+      busy: 'none',
+      issue: null,
+      pendingRevocation: false,
+      webView: { viewKey: 'web-1-1', scope: null },
+    };
+    shell.snapshot = recoveringSnapshot;
+    shell.emit('nimi:disconnected', { manual: false, retained: true });
+    shell.emit('nimi:scope-change', {
+      scope: null,
+      viewKey: 'web-1-1',
+      retained: true,
+      reason: 'transient-disconnect',
+    });
+    shell.emit('nimi:state-change', { snapshot: recoveringSnapshot });
+
+    expect(clearedSpy).not.toHaveBeenCalled();
+    expect(getNimiSessionState().connected).toBe(false);
+    expect(getNimiSessionState().viewKey).toBe('web-1-1');
+    expect(getCachedNimiNotes('web-1-1')).toHaveLength(1);
+
+    // Reconnect under same webView 'web-1-1' with new runtime scope 'connection-2'
+    const { scope: conn2 } = makeFakeScope('connection-2', { storage });
+    const reconnectedSnapshot: NimiAppSessionSnapshot = {
+      identity: identity1,
+      runtime: { status: 'connected', scope: conn2 },
+      busy: 'none',
+      issue: null,
+      pendingRevocation: false,
+      webView: { viewKey: 'web-1-1', scope: conn2 },
+    };
+    shell.snapshot = reconnectedSnapshot;
+    shell.emit('nimi:scope-change', {
+      scope: conn2,
+      viewKey: 'web-1-1',
+      retained: true,
+      reason: 'connected',
+    });
+    shell.emit('nimi:state-change', { snapshot: reconnectedSnapshot });
+    unsub();
+
+    expect(clearedSpy).not.toHaveBeenCalled();
+    expect(getNimiSessionState().connected).toBe(true);
+    expect(getNimiSessionState().viewKey).toBe('web-1-1');
+    expect(getPassiveNimiScope()).toBe(conn2);
+    expect(resolveNimiScopeViewKey(conn2)).toBe('web-1-1');
+    expect(getCachedNimiNotes('web-1-1')).toHaveLength(1);
+
+    const passiveAfter = await listNimiNotesPassive();
+    expect(passiveAfter.connected).toBe(true);
+    expect(passiveAfter.viewKey).toBe('web-1-1');
+    expect(passiveAfter.items).toHaveLength(1);
+  });
+
+  it('clears private state exactly ONCE on cross-account switch (web-1-1 / identity-1 -> web-2-1 / identity-2)', async () => {
+    const storage1 = makeFakeJsonStorage();
+    const { scope: conn1, controller: ctrl1 } = makeFakeScope('connection-1', { storage: storage1 });
+    const snapshot1: NimiAppSessionSnapshot = {
+      identity: makeSignedInIdentity('identity-1', 'Account One'),
+      runtime: { status: 'connected', scope: conn1 },
+      busy: 'none',
+      issue: null,
+      pendingRevocation: false,
+      webView: { viewKey: 'web-1-1', scope: conn1 },
+    };
+
+    const shell = makeAppShell027Mock(snapshot1);
+    attachNimiShell(shell as unknown as NimiShellElement);
+    setRequireRuntimeOverride(async () => ({ ok: true as const, scope: conn1 }));
+
+    await saveNoteToNimiPc({
+      title: 'Account One Secret Note',
+      entryId: '1CRN',
+      sourceKind: 'pdb',
+      reloadId: '1CRN',
+      metadataSummary: 'Crambin',
+      markdown: 'Private to Account One.',
+    });
+    expect(getCachedNimiNotes('web-1-1')).toHaveLength(1);
+
+    const clearedSpy = vi.fn();
+    const unsub = onNimiSessionCleared(clearedSpy);
+
+    // Switch to Account 2 with paired nimi:scope-change + same-tick nimi:state-change
+    ctrl1.abort('account-switch');
+    const storage2 = makeFakeJsonStorage();
+    const { scope: conn2 } = makeFakeScope('connection-2', { storage: storage2 });
+    const snapshot2: NimiAppSessionSnapshot = {
+      identity: makeSignedInIdentity('identity-2', 'Account Two'),
+      runtime: { status: 'connected', scope: conn2 },
+      busy: 'none',
+      issue: null,
+      pendingRevocation: false,
+      webView: { viewKey: 'web-2-1', scope: conn2 },
+    };
+
+    shell.snapshot = snapshot2;
+    shell.emit('nimi:scope-change', {
+      scope: conn2,
+      viewKey: 'web-2-1',
+      retained: false,
+      reason: 'connected',
+    });
+    shell.emit('nimi:state-change', { snapshot: snapshot2 });
+    unsub();
+
+    expect(clearedSpy).toHaveBeenCalledTimes(1);
+    expect(clearedSpy).toHaveBeenCalledWith('Nimi account switched');
+    expect(getNimiSessionState().connected).toBe(true);
+    expect(getNimiSessionState().viewKey).toBe('web-2-1');
+    expect(getPassiveNimiScope()).toBe(conn2);
+    expect(getCachedNimiNotes('web-1-1')).toEqual([]);
+    expect(getCachedNimiNotes('web-2-1')).toEqual([]);
+  });
+
+  it('latches revocation, deduplicates notifyCleared across nimi:revoked + nimi:scope-change + nimi:state-change (pendingRevocation & reasonCode), and unlocks on nimi:state-change-only explicit signed-out after revoked or manual-disconnect', async () => {
+    const storage = makeFakeJsonStorage();
+    const { scope: conn1, controller: ctrl1 } = makeFakeScope('connection-1', { storage });
+    const identity1 = makeSignedInIdentity('identity-1', 'Rosalind Franklin');
+
+    const connectedSnapshot: NimiAppSessionSnapshot = {
+      identity: identity1,
+      runtime: { status: 'connected', scope: conn1 },
+      busy: 'none',
+      issue: null,
+      pendingRevocation: false,
+      webView: { viewKey: 'web-1-1', scope: conn1 },
+    };
+
+    const shell = makeAppShell027Mock(connectedSnapshot);
+    attachNimiShell(shell as unknown as NimiShellElement);
+    setRequireRuntimeOverride(async () => ({ ok: true as const, scope: conn1 }));
+
+    await saveNoteToNimiPc({
+      title: 'Revocation Test Note',
+      entryId: '4HHB',
+      sourceKind: 'pdb',
+      reloadId: '4HHB',
+      metadataSummary: '1.74 Å',
+      markdown: 'Must purge once on revocation.',
+    });
+    expect(getCachedNimiNotes('web-1-1')).toHaveLength(1);
+
+    const clearedSpy = vi.fn();
+    const unsub = onNimiSessionCleared(clearedSpy);
+
+    // 1. Revocation tick: nimi:revoked + same-tick nimi:scope-change (revoked) + same-tick nimi:state-change (pendingRevocation: true)
+    ctrl1.abort('revoked');
+    const pendingRevocationSnapshot: NimiAppSessionSnapshot = {
+      identity: { status: 'signed-out' },
+      runtime: { status: 'disconnected' },
+      busy: 'none',
+      issue: null,
+      pendingRevocation: true,
+      webView: null,
+    };
+    shell.snapshot = pendingRevocationSnapshot;
+    shell.emit('nimi:revoked', { reasonCode: 'RUNTIME_CLIENT_SOURCE_PAUSED' });
+    shell.emit('nimi:scope-change', {
+      scope: null,
+      viewKey: null,
+      retained: false,
+      reason: 'revoked',
+    });
+    shell.emit('nimi:state-change', { snapshot: pendingRevocationSnapshot });
+
+    expect(clearedSpy).toHaveBeenCalledTimes(1);
+    expect(clearedSpy).toHaveBeenCalledWith('Nimi session revoked');
+    expect(isNimiRevocationLocked()).toBe(true);
+    expect(getNimiSessionState().revoked).toBe(true);
+    expect(getNimiSessionState().connected).toBe(false);
+    expect(getNimiSessionState().viewKey).toBeNull();
+    expect(getPassiveNimiScope()).toBeNull();
+    expect(getCachedNimiNotes()).toEqual([]);
+
+    // A follow-up revocation reasonCode tick with identity still 'signed-in' MUST stay locked and NOT re-notify or unlock
+    const pausedSourceSnapshot: NimiAppSessionSnapshot = {
+      identity: identity1,
+      runtime: { status: 'unavailable' },
+      busy: 'none',
+      issue: {
+        area: 'runtime',
+        message: 'App source paused in Nimi Home.',
+        reasonCode: 'RUNTIME_CLIENT_SOURCE_PAUSED',
+      },
+      pendingRevocation: false,
+      webView: null,
+    };
+    shell.snapshot = pausedSourceSnapshot;
+    shell.emit('nimi:state-change', { snapshot: pausedSourceSnapshot });
+
+    expect(clearedSpy).toHaveBeenCalledTimes(1);
+    expect(isNimiRevocationLocked()).toBe(true);
+    expect(getNimiSessionState().revoked).toBe(true);
+
+    // Explicit signed-out tick while pendingRevocation is STILL true MUST remain locked
+    const signOutStillPendingRevocation: NimiAppSessionSnapshot = {
+      identity: { status: 'signed-out' },
+      runtime: { status: 'disconnected', reason: 'signed-out' },
+      busy: 'none',
+      issue: null,
+      pendingRevocation: true,
+      webView: null,
+    };
+    shell.snapshot = signOutStillPendingRevocation;
+    shell.emit('nimi:state-change', { snapshot: signOutStillPendingRevocation });
+
+    expect(isNimiRevocationLocked()).toBe(true);
+    expect(getNimiSessionState().revoked).toBe(true);
+    expect(clearedSpy).toHaveBeenCalledTimes(1);
+
+    // 2. nimi:state-change-only explicit signed-out AFTER revoked (with pendingRevocation: false) unlocks & cleans up
+    const explicitSignedOutSnapshot: NimiAppSessionSnapshot = {
+      identity: { status: 'signed-out' },
+      runtime: { status: 'disconnected', reason: 'signed-out' },
+      busy: 'none',
+      issue: null,
+      pendingRevocation: false,
+      webView: null,
+    };
+    shell.snapshot = explicitSignedOutSnapshot;
+    shell.emit('nimi:state-change', { snapshot: explicitSignedOutSnapshot });
+
+    expect(isNimiRevocationLocked()).toBe(false);
+    expect(getNimiSessionState().revoked).toBe(false);
+    expect(getNimiSessionState().connected).toBe(false);
+    expect(getNimiSessionState().viewKey).toBeNull();
+    expect(clearedSpy).toHaveBeenCalledTimes(2);
+    expect(clearedSpy).toHaveBeenLastCalledWith('Nimi session signed out');
+
+    // Duplicate sign-out completion snapshot (e.g., busy: 'none') must NOT double-fire notifyCleared
+    shell.emit('nimi:state-change', { snapshot: explicitSignedOutSnapshot });
+    expect(clearedSpy).toHaveBeenCalledTimes(2);
+
+    // 3. Reconnect, then manual-disconnect, then nimi:state-change-only explicit signed-out
+    const { scope: conn2, controller: ctrl2 } = makeFakeScope('connection-2', { storage });
+    const reconnectedSnapshot: NimiAppSessionSnapshot = {
+      identity: identity1,
+      runtime: { status: 'connected', scope: conn2 },
+      busy: 'none',
+      issue: null,
+      pendingRevocation: false,
+      webView: { viewKey: 'web-1-1', scope: conn2 },
+    };
+    shell.snapshot = reconnectedSnapshot;
+    shell.emit('nimi:scope-change', {
+      scope: conn2,
+      viewKey: 'web-1-1',
+      retained: false,
+      reason: 'connected',
+    });
+    shell.emit('nimi:state-change', { snapshot: reconnectedSnapshot });
+    expect(getNimiSessionState().connected).toBe(true);
+    expect(clearedSpy).toHaveBeenCalledTimes(2);
+
+    // Manual disconnect clears scope/viewKey and sets hadAuthenticatedSession = false
+    ctrl2.abort('manual-disconnect');
+    const manualDisconnectSnapshot: NimiAppSessionSnapshot = {
+      identity: identity1,
+      runtime: { status: 'disconnected', reason: 'manual-disconnect' },
+      busy: 'none',
+      issue: null,
+      pendingRevocation: false,
+      webView: null,
+    };
+    shell.snapshot = manualDisconnectSnapshot;
+    shell.emit('nimi:scope-change', {
+      scope: null,
+      viewKey: null,
+      retained: false,
+      reason: 'manual-disconnect',
+    });
+    shell.emit('nimi:disconnected', { manual: true, retained: false });
+    shell.emit('nimi:state-change', { snapshot: manualDisconnectSnapshot });
+
+    expect(clearedSpy).toHaveBeenCalledTimes(3);
+    expect(clearedSpy).toHaveBeenLastCalledWith('Nimi PC disconnected');
+    expect(getNimiSessionState().connected).toBe(false);
+    expect(getNimiSessionState().viewKey).toBeNull();
+
+    // Now nimi:state-change-only explicit signed-out AFTER manual-disconnect (even with hadAuthenticatedSession cleared)
+    shell.snapshot = explicitSignedOutSnapshot;
+    shell.emit('nimi:state-change', { snapshot: explicitSignedOutSnapshot });
+    unsub();
+
+    expect(clearedSpy).toHaveBeenCalledTimes(4);
+    expect(clearedSpy).toHaveBeenLastCalledWith('Nimi session signed out');
+    expect(isNimiRevocationLocked()).toBe(false);
+    expect(getNimiSessionState().revoked).toBe(false);
+    expect(getNimiSessionState().connected).toBe(false);
+    expect(getNimiSessionState().viewKey).toBeNull();
   });
 });

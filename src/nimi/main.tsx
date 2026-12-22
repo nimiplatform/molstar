@@ -2,8 +2,10 @@ import '@molstar/plugin-ui/skin/light.scss';
 import { setDebugMode, setTimingMode, Viewer } from '@molstar/viewer/app';
 import React from 'react';
 import { createRoot } from 'react-dom/client';
+import { createBundledSamplesControl } from './BundledSamplesControl.js';
 import { NimiWorkbenchOverlay } from './NimiWorkbenchOverlay.js';
 import { initNimiLifecycle } from './runtime.js';
+import { findBundledSampleByKey, loadBundledSample } from './sample-structures.js';
 
 function getParam(name: string, regex: string): string {
   const r = new RegExp(`${name}=(${regex})[&]?`, 'i');
@@ -35,10 +37,13 @@ async function bootstrapMolstarWorkbench(): Promise<void> {
   const resolutionMode = getParam('resolution-mode', '[^&]+').trim().toLowerCase();
   const stats = getParam('stats', '[^&]+').trim() === '1';
   const viewportShowToggleFullscreen = getParam('show-toggle-fullscreen', '[^&]+').trim() === '1';
+  // Keep remote Mol* state server opt-in so startup never makes unsolicited external network calls.
+  const layoutShowRemoteState = getParam('show-remote-state', '[^&]+').trim() === '1';
 
   const viewer = await Viewer.create('app', {
     disabledExtensions: [],
     layoutShowControls: !hideControls,
+    layoutShowRemoteState,
     viewportShowExpand: false,
     viewportShowToggleFullscreen,
     collapseLeftPanel,
@@ -57,6 +62,16 @@ async function bootstrapMolstarWorkbench(): Promise<void> {
     stats,
   });
 
+  // Register offline bundled sample structures inside Mol*'s native Home left panel.
+  viewer.plugin.customImportControls.set(
+    'bundled-samples',
+    createBundledSamplesControl(viewer) as unknown as new () => any,
+  );
+  viewer.plugin.state.behaviors.events.changed.next({
+    state: viewer.plugin.state.behaviors,
+    inTransaction: false,
+  });
+
   // Expose live viewer handle cleanly for automation / upstream event compatibility.
   (window as unknown as { __molstarViewer?: Viewer }).__molstarViewer = viewer;
   window.dispatchEvent(new CustomEvent('molstarViewerCreated', { detail: { viewer } }));
@@ -68,6 +83,13 @@ async function bootstrapMolstarWorkbench(): Promise<void> {
         <NimiWorkbenchOverlay viewer={viewer} />
       </React.StrictMode>,
     );
+  }
+
+  // Optional offline bundled sample query param (?sample=1crn | 1cbs | p04637 | 1bna).
+  const sampleParam = getParam('sample', '[^&]+').trim();
+  if (sampleParam) {
+    const sample = findBundledSampleByKey(sampleParam);
+    if (sample) void loadBundledSample(viewer, sample);
   }
 
   // Preserve 100% of upstream Mol* Viewer URL query parameter loading behavior.

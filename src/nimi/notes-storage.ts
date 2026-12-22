@@ -6,6 +6,7 @@ import {
   guardNimiRuntime,
   isNimiConnectionRequiredResult,
   onNimiSessionCleared,
+  resolveNimiScopeViewKey,
 } from './runtime.js';
 import type { BookmarkSourceKind } from './structure-context.js';
 
@@ -75,8 +76,11 @@ export function clearNotesCache(): void {
   cachedState = null;
 }
 
-export function getCachedNimiNotes(): readonly MolecularNoteEntry[] {
-  return cachedState?.items ?? [];
+export function getCachedNimiNotes(viewKey?: string | null): readonly MolecularNoteEntry[] {
+  if (!cachedState) return [];
+  if (viewKey === null) return [];
+  if (viewKey !== undefined && cachedState.viewKey !== viewKey) return [];
+  return cachedState.items;
 }
 
 function sanitizeSourceKind(value: unknown): BookmarkSourceKind {
@@ -268,14 +272,24 @@ export async function listNimiNotesPassive(): Promise<{
     return { connected: false, viewKey: null, items: [] };
   }
 
+  const resolvedViewKey = resolveNimiScopeViewKey(scope);
   const doc = await readNotesDoc(scope.client.storage);
+  const currentScope = getPassiveNimiScope();
+  if (
+    scope.signal.aborted ||
+    !currentScope ||
+    currentScope.viewKey !== scope.viewKey ||
+    resolveNimiScopeViewKey(currentScope) !== resolvedViewKey
+  ) {
+    return { connected: false, viewKey: null, items: [] };
+  }
   const items = doc?.items ?? [];
   cachedState = {
-    viewKey: scope.viewKey,
+    viewKey: resolvedViewKey,
     revision: doc?.revision ?? 0,
     items,
   };
-  return { connected: true, viewKey: scope.viewKey, items };
+  return { connected: true, viewKey: resolvedViewKey, items };
 }
 
 /** Explicit user-initiated connect & refresh for Nimi PC Molecular Notes & Bookmarks. */
@@ -296,14 +310,18 @@ export async function connectAndListNimiNotes(): Promise<ListNotesResult> {
     return { status: 'connection-required', reason: 'disconnected' };
   }
 
+  const resolvedViewKey = resolveNimiScopeViewKey(scope);
   const doc = await readNotesDoc(scope.client.storage);
+  if (scope.signal.aborted) {
+    return { status: 'connection-required', reason: 'disconnected' };
+  }
   const items = doc?.items ?? [];
   cachedState = {
-    viewKey: scope.viewKey,
+    viewKey: resolvedViewKey,
     revision: doc?.revision ?? 0,
     items,
   };
-  return { status: 'connected', viewKey: scope.viewKey, items };
+  return { status: 'connected', viewKey: resolvedViewKey, items };
 }
 
 async function writeVerifiedNotesDoc(
@@ -332,8 +350,9 @@ async function writeVerifiedNotesDoc(
     throw new Error('Nimi PC storage did not confirm writing molstar/v1/notes.json.');
   }
 
+  const resolvedViewKey = resolveNimiScopeViewKey(scope);
   cachedState = {
-    viewKey: scope.viewKey,
+    viewKey: resolvedViewKey,
     revision: nextDoc.revision,
     items: sorted,
   };
@@ -361,6 +380,9 @@ export async function saveNoteToNimiPc(input: SaveMolecularNoteInput): Promise<S
   }
 
   const currentDoc = await readNotesDoc(scope.client.storage);
+  if (scope.signal.aborted) {
+    return { status: 'connection-required', reason: 'disconnected' };
+  }
   const currentItems = currentDoc?.items ?? [];
   const existing = input.id ? currentItems.find((item) => item.id === input.id) : undefined;
   const note = normalizeNoteInput(input, existing);
@@ -388,6 +410,9 @@ export async function deleteNoteFromNimiPc(id: string): Promise<DeleteNoteResult
   }
 
   const currentDoc = await readNotesDoc(scope.client.storage);
+  if (scope.signal.aborted) {
+    return { status: 'connection-required', reason: 'disconnected' };
+  }
   const currentItems = currentDoc?.items ?? [];
   const nextItems = currentItems.filter((item) => item.id !== id);
 

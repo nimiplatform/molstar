@@ -21,6 +21,12 @@ import {
   subscribeNimiSession,
 } from './runtime.js';
 import {
+  BUNDLED_SAMPLE_STRUCTURES,
+  type BundledSampleStructure,
+  findBundledSampleByReloadId,
+  loadBundledSample,
+} from './sample-structures.js';
+import {
   formatTutorMarkdownExport,
   type ScientistActionMode,
   streamScientistTurn,
@@ -33,20 +39,6 @@ import {
 import './nimi-workbench.css';
 
 type DrawerTab = 'tutor' | 'notes';
-
-interface StarterStructure {
-  readonly label: string;
-  readonly kind: 'pdb' | 'alphafold';
-  readonly id: string;
-  readonly description: string;
-}
-
-const STARTER_STRUCTURES: readonly StarterStructure[] = [
-  { label: '1CRN Crambin', kind: 'pdb', id: '1crn', description: 'Small high-res plant protein (0.94 Å)' },
-  { label: '4HHB Hemoglobin', kind: 'pdb', id: '4hhb', description: 'Human deoxyhemoglobin + Heme (HEM)' },
-  { label: '6LU7 SARS-CoV-2 Mpro', kind: 'pdb', id: '6lu7', description: 'Main protease + N3 covalent inhibitor' },
-  { label: 'AF-P01308 Insulin', kind: 'alphafold', id: 'P01308', description: 'AlphaFold DB Human Insulin (pLDDT)' },
-];
 
 const EMPTY_CONTEXT: MolstarStructureContext = {
   structures: [],
@@ -206,10 +198,33 @@ export function NimiWorkbenchOverlay({ viewer }: NimiWorkbenchOverlayProps) {
     };
   }, [session.connected, session.viewKey]);
 
+  const handleLoadBundledSample = useCallback(
+    async (sample: BundledSampleStructure) => {
+      setLoadingEntry(`sample:${sample.key}`);
+      setViewerNotice(null);
+      try {
+        await loadBundledSample(viewer, sample);
+        refreshStructureContext();
+        setViewerNotice(`Loaded bundled sample ${sample.label}.`);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setViewerNotice(`Failed to load ${sample.entryId}: ${msg}`);
+      } finally {
+        setLoadingEntry(null);
+      }
+    },
+    [viewer, refreshStructureContext],
+  );
+
   const handleLoadStructure = useCallback(
     async (kind: 'pdb' | 'alphafold', id: string) => {
       const normalized = id.trim();
       if (!normalized) return;
+      const bundled = findBundledSampleByReloadId(kind, normalized);
+      if (bundled) {
+        await handleLoadBundledSample(bundled);
+        return;
+      }
       setLoadingEntry(`${kind}:${normalized}`);
       setViewerNotice(null);
       try {
@@ -219,7 +234,9 @@ export function NimiWorkbenchOverlay({ viewer }: NimiWorkbenchOverlayProps) {
           await viewer.loadAlphaFoldDb(normalized.toUpperCase());
         }
         refreshStructureContext();
-        setViewerNotice(`Loaded ${kind === 'pdb' ? `PDB ${normalized.toUpperCase()}` : `AlphaFold ${normalized.toUpperCase()}`}.`);
+        setViewerNotice(
+          `Loaded ${kind === 'pdb' ? `PDB ${normalized.toUpperCase()}` : `AlphaFold ${normalized.toUpperCase()}`}.`,
+        );
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         setViewerNotice(`Failed to load ${normalized}: ${msg}`);
@@ -227,7 +244,7 @@ export function NimiWorkbenchOverlay({ viewer }: NimiWorkbenchOverlayProps) {
         setLoadingEntry(null);
       }
     },
-    [viewer, refreshStructureContext],
+    [viewer, refreshStructureContext, handleLoadBundledSample],
   );
 
   const runScientistAction = useCallback(
@@ -694,19 +711,19 @@ export function NimiWorkbenchOverlay({ viewer }: NimiWorkbenchOverlayProps) {
                   </button>
                 </div>
                 <div className="nimi-molstar-context-title">
-                  Drop a local .pdb / .cif / .bcif / .mol2 / .sdf file onto the 3D canvas, or load a starter entry:
+                  Drop a local .pdb / .cif / .bcif / .mol2 / .sdf file onto the 3D canvas, or load a bundled offline sample:
                 </div>
                 <div className="nimi-molstar-starters">
-                  {STARTER_STRUCTURES.map((starter) => (
+                  {BUNDLED_SAMPLE_STRUCTURES.map((sample) => (
                     <button
-                      key={`${starter.kind}:${starter.id}`}
+                      key={sample.key}
                       type="button"
                       className="nimi-molstar-starter-btn"
-                      title={starter.description}
+                      title={sample.description}
                       disabled={loadingEntry !== null}
-                      onClick={() => void handleLoadStructure(starter.kind, starter.id)}
+                      onClick={() => void handleLoadBundledSample(sample)}
                     >
-                      {loadingEntry === `${starter.kind}:${starter.id}` ? 'Loading…' : starter.label}
+                      {loadingEntry === `sample:${sample.key}` ? 'Loading…' : sample.label}
                     </button>
                   ))}
                 </div>

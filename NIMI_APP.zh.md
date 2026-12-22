@@ -4,9 +4,9 @@
 
 ## 快速上手
 
-1. 打开应用即可直接进入实时 Mol* 3D 分子视图——无需登录即可拖入本地 `.pdb`、`.cif`、`.bcif`、`.mol2`、`.sdf` 文件，直接从 RCSB PDB / PDBe / AlphaFold DB 拉取结构，切换飘带/表面/球棍等渲染样式、测量原子间距、查看序列并导出高清截图。
-2. 通过 Mol* 左侧 **Home / Download Structure** 面板、拖拽本地分子文件到画布，或点击 **Nimi 工作台**抽屉中的快速示例结构即可加载分子。
-3. 点击右上角 **AI Tutor** 打开可折叠 **Nimi AI 结构生物学导师**抽屉。它会自动读取当前加载分子的实时元数据（PDB / AlphaFold 编号、标题、实验方法与分辨率、聚合物链、非聚合物配体及当前选中的残基），支持流式生成 **解析当前结构（Explain Structure）**、**配体与活性位点分析（Ligand Interactions）**、**学习指南（Study Guide）**、**突变假设（Mutation Hypotheses）** 及自由化学/生物学问答，并可一键导出为 Markdown。
+1. 打开应用即可直接进入实时 Mol* 3D 分子视图——无需登录或外网即可加载内置离线示例结构（**1CRN Crambin**、**1CBS CRABP-II + 视黄酸配体**、**AF-P04637 人源 p53**、**1BNA B-DNA 双螺旋**），拖入本地 `.pdb`、`.cif`、`.bcif`、`.mol2`、`.sdf` 文件，切换飘带/表面/球棍等渲染样式、测量原子间距、查看序列、保存可复现状态快照并导出高清截图。
+2. 通过 Mol* 左侧 **Home / Sample Structures（Offline）** 或 **Download Structure** 面板、拖拽本地分子文件到画布，或点击 **Nimi 工作台**抽屉中的内置离线示例即可加载分子。
+3. 点击右下角 **AI Tutor** 打开可折叠 **Nimi AI 结构生物学导师**抽屉。它会自动读取当前加载分子的实时元数据（PDB / AlphaFold 编号、标题、实验方法与分辨率、聚合物链、非聚合物配体及当前选中的残基），支持流式生成 **解析当前结构（Explain Structure）**、**配体与活性位点分析（Ligand Interactions）**、**学习指南（Study Guide）**、**突变假设（Mutation Hypotheses）** 及自由化学/生物学问答，并可一键导出为 Markdown。
 4. 切换到抽屉中的 **Saved Notes** 标签页，可将当前结构书签与分子学习笔记显式保存到你的 Nimi PC，并在不同会话中随时重新打开或一键重载 PDB / AlphaFold 书签结构。
 
 ## 模型配置
