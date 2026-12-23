@@ -1,3 +1,4 @@
-# Mol* 3D Molecular Workbench 6.0.0 for Nimi
+# Mol* 3D Molecular Workbench 6.0.1 for Nimi
 
-The molecular workbench checks the active Nimi session when you open the viewer or reconnect to your PC.
+Opening the screenshot panel on a WebGPU device could cause a preview error, even on an empty canvas. The preview now
+finishes drawing before it picks up the latest changes.

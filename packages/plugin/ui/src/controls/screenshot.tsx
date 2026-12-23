@@ -1,12 +1,13 @@
 /**
- * Copyright (c) 2020-2024 mol* contributors, licensed under MIT, See LICENSE file for more info.
+ * Copyright (c) 2020-2026 mol* contributors, licensed under MIT, See LICENSE file for more info.
  *
  * @author David Sehnal <david.sehnal@gmail.com>
  * @author Alexander Rose <alexander.rose@weirdbyte.de>
+ * @author snowzane <eric.3126@gmail.com>
  */
 
 import * as React from 'react';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Observable, Subscription } from 'rxjs';
 import type { Viewport } from '@molstar/graphics/canvas3d/camera/util';
 import type { PluginContext } from '@molstar/plugin/context';
@@ -25,25 +26,15 @@ export interface ScreenshotPreviewProps {
 }
 
 const _ScreenshotPreview = (props: ScreenshotPreviewProps) => {
-  const { plugin, cropFrameColor } = props;
+  const { plugin, cropFrameColor, suspend, customBackground, borderColor, borderWidth } = props;
 
   const helper = plugin.helpers.viewportScreenshot;
-  const [currentCanvas, setCurrentCanvas] = useState<HTMLCanvasElement | null>(null);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const propsRef = useRef(props);
+  const [canvas, setCanvas] = useState<HTMLCanvasElement | null>(null);
+  const drawing = useRef(false);
 
   useEffect(() => {
-    propsRef.current = props;
-  }, Object.values(props));
-
-  useEffect(() => {
-    if (currentCanvas !== canvasRef.current) {
-      setCurrentCanvas(canvasRef.current);
-    }
-  });
-
-  useEffect(() => {
-    let isDirty = false;
+    if (!canvas || suspend) return;
+    let isDirty = true;
     const subs: Subscription[] = [];
 
     function subscribe<T>(xs: Observable<T> | undefined, f: (v: T) => any) {
@@ -51,21 +42,18 @@ const _ScreenshotPreview = (props: ScreenshotPreviewProps) => {
       subs.push(xs.subscribe(f));
     }
 
-    function preview() {
-      const p = propsRef.current;
-      if (!p.suspend && canvasRef.current) {
-        drawPreview(plugin, helper, canvasRef.current, p.customBackground, p.borderColor, p.borderWidth);
+    // A second read on the same WebGPU preview pass supersedes the first. Keep changes for the next tick.
+    const preview = async () => {
+      if (!isDirty || drawing.current) return;
+      drawing.current = true;
+      isDirty = false;
+      try {
+        await drawPreview(plugin, helper, canvas, customBackground, borderColor, borderWidth);
+      } finally {
+        drawing.current = false;
       }
-
-      if (!canvasRef.current) isDirty = true;
-    }
-
-    const interval = setInterval(() => {
-      if (isDirty) {
-        isDirty = false;
-        preview();
-      }
-    }, 1000 / 8);
+    };
+    const interval = setInterval(preview, 1000 / 8);
 
     subscribe(plugin.events.canvas3d.settingsUpdated, () => (isDirty = true));
     subscribe(plugin.canvas3d?.didDraw, () => (isDirty = true));
@@ -80,7 +68,6 @@ const _ScreenshotPreview = (props: ScreenshotPreviewProps) => {
       resizeObserver = new ResizeObserver(() => (isDirty = true));
     }
 
-    const canvas = canvasRef.current;
     resizeObserver?.observe(canvas);
 
     preview();
@@ -90,26 +77,20 @@ const _ScreenshotPreview = (props: ScreenshotPreviewProps) => {
       subs.forEach((s) => s.unsubscribe());
       resizeObserver?.unobserve(canvas);
     };
-  }, [helper]);
-
-  useLayoutEffect(() => {
-    if (canvasRef.current) {
-      drawPreview(plugin, helper, canvasRef.current, props.customBackground, props.borderColor, props.borderWidth);
-    }
-  }, [...Object.values(props)]);
+  }, [canvas, plugin, helper, suspend, customBackground, borderColor, borderWidth]);
 
   return (
     <>
       <div style={{ position: 'relative', width: '100%', height: '100%' }}>
         <canvas
-          ref={canvasRef}
+          ref={setCanvas}
           onContextMenu={(e) => {
             e.preventDefault();
             e.stopPropagation();
           }}
           style={{ display: 'block', width: '100%', height: '100%' }}
         ></canvas>
-        <ViewportFrame plugin={plugin} canvas={currentCanvas} color={cropFrameColor} />
+        <ViewportFrame plugin={plugin} canvas={canvas} color={cropFrameColor} />
       </div>
     </>
   );
