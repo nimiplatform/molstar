@@ -25,9 +25,6 @@ export interface ScreenshotPreviewProps {
   customBackground?: string;
 }
 
-// Closing the panel unmounts the preview, but its helper still owns the in-flight WebGPU read.
-const previewsInFlight = new WeakSet<ViewportScreenshotHelper>();
-
 const _ScreenshotPreview = (props: ScreenshotPreviewProps) => {
   const { plugin, cropFrameColor, suspend, customBackground, borderColor, borderWidth } = props;
 
@@ -44,16 +41,10 @@ const _ScreenshotPreview = (props: ScreenshotPreviewProps) => {
       subs.push(xs.subscribe(f));
     }
 
-    // A second read on the same WebGPU preview pass supersedes the first. Keep changes for the next tick.
-    const preview = async () => {
-      if (!isDirty || previewsInFlight.has(helper)) return;
-      previewsInFlight.add(helper);
+    const preview = () => {
+      if (!isDirty || helper.isPreviewing) return;
       isDirty = false;
-      try {
-        await drawPreview(plugin, helper, canvas, customBackground, borderColor, borderWidth);
-      } finally {
-        previewsInFlight.delete(helper);
-      }
+      return drawPreview(plugin, helper, canvas, customBackground, borderColor, borderWidth);
     };
     const interval = setInterval(preview, 1000 / 8);
 

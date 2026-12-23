@@ -3,6 +3,7 @@
  *
  * @author David Sehnal <david.sehnal@gmail.com>
  * @author Alexander Rose <alexander.rose@weirdbyte.de>
+ * @author snowzane <eric.3126@gmail.com>
  */
 
 import type { Viewport } from '@molstar/graphics/canvas3d/camera/util';
@@ -18,6 +19,7 @@ import { PluginComponent } from '@molstar/plugin/state/component';
 import { PluginStateObject } from '@molstar/plugin/state/objects';
 import { StateSelection } from '@molstar/core/state';
 import { RuntimeContext, Task } from '@molstar/core/task';
+import { AsyncQueue } from '@molstar/core/util/async-queue';
 import { Color } from '@molstar/core/util/color';
 import { download } from '@molstar/core/util/download';
 import { ParamDefinition as PD } from '@molstar/core/util/param-definition';
@@ -277,10 +279,8 @@ export class ViewportScreenshotHelper extends PluginComponent {
     return canvas;
   })();
 
-  private previewCanvas = (function () {
-    const canvas = document.createElement('canvas');
-    return canvas;
-  })();
+  private readonly previewQueue = new AsyncQueue<symbol>();
+  private disposed = false;
 
   private previewData = {
     image: { data: new Uint8ClampedArray(1), width: 1, height: 0 } as ImageData,
@@ -379,9 +379,22 @@ export class ViewportScreenshotHelper extends PluginComponent {
     this.behaviors.relativeCrop.next(crop);
   }
 
-  getPreview(ctx: RuntimeContext, maxDim = 320) {
-    // not a capture: a preview never reads the format, and the classic panel previews on every draw
-    return this.preview(ctx, maxDim);
+  /** Live panels can leave a redraw pending instead of queuing a read for each frame. */
+  get isPreviewing() {
+    return this.previewQueue.length > 0;
+  }
+
+  async getPreview(ctx: RuntimeContext, maxDim = 320) {
+    if (this.disposed) return;
+    // State thumbnails and panel previews resize the same pass and share its single-use texture reader.
+    const request = Symbol();
+    const ready = this.previewQueue.enqueue(request);
+    if (ready !== true) await ready;
+    try {
+      if (!this.disposed) return await this.preview(ctx, maxDim);
+    } finally {
+      this.previewQueue.handled(request);
+    }
   }
 
   private async preview(ctx: RuntimeContext, maxDim: number) {
@@ -412,17 +425,15 @@ export class ViewportScreenshotHelper extends PluginComponent {
     });
 
     const imageData = await this.previewPass.getImageData(ctx, w, h);
-    const canvas = this.previewCanvas;
-    canvas.width = imageData.width;
-    canvas.height = imageData.height;
+    if (this.disposed) return;
+    // A later preview must not resize or repaint the canvas an earlier caller is encoding.
+    const canvas = document.createElement('canvas');
+    putImage(canvas, imageData);
 
     this.previewData.image = imageData;
     this.previewData.background = canvasProps.renderer.backgroundColor;
     this.previewData.transparent = this.values.transparent;
 
-    const canvasCtx = canvas.getContext('2d');
-    if (!canvasCtx) throw new Error('Could not create canvas 2d context');
-    canvasCtx.putImageData(imageData, 0, 0);
     if (this.cropParams.auto) this.autocrop();
 
     this.events.previewed.next(void 0);
@@ -628,6 +639,11 @@ export class ViewportScreenshotHelper extends PluginComponent {
       ...this.values,
       format: { name, params } as ViewportScreenshotHelperParams['format'],
     });
+  }
+
+  override dispose() {
+    this.disposed = true;
+    super.dispose();
   }
 
   constructor(private plugin: PluginContext) {

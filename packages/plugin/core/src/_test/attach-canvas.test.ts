@@ -3,6 +3,7 @@
  *
  * @author David Sehnal <david.sehnal@gmail.com>
  * @author Alexander Rose <alexander.rose@weirdbyte.de>
+ * @author snowzane <eric.3126@gmail.com>
  */
 
 // @vitest-environment jsdom
@@ -11,6 +12,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { BehaviorSubject, Subject } from 'rxjs';
 import { describe, expect, it } from 'vitest';
+import { RuntimeContext } from '@molstar/core/task';
 import { type Canvas3D, Canvas3DContext, DefaultCanvas3DParams } from '@molstar/graphics/canvas3d/canvas3d';
 import type { Representation } from '@molstar/graphics/repr/representation';
 import { PluginConfig } from '@molstar/plugin/config';
@@ -204,12 +206,19 @@ describe('attaching again after a detach', () => {
     plugin.attachCanvas3d(dom.canvas3d, dom.context);
     const helper = plugin.helpers.viewportScreenshot;
     expect(helper).toBeDefined();
+    const preview = helper!.events.previewed.subscribe();
     plugin.detachCanvas3d();
     expect(plugin.helpers.viewportScreenshot).toBeUndefined();
     const again = canvasStandIn({ dom: true });
     plugin.attachCanvas3d(again.canvas3d, again.context);
     expect(plugin.helpers.viewportScreenshot).toBeDefined();
     expect(plugin.helpers.viewportScreenshot).not.toBe(helper);
+    // A late request on the old helper must never read the replacement canvas.
+    await expect(helper!.getPreview(RuntimeContext.Synchronous)).resolves.toBeUndefined();
+    expect(preview.closed).toBe(true);
+    const next = plugin.helpers.viewportScreenshot!.events.previewed.subscribe();
+    expect(next.closed).toBe(false);
     plugin.dispose();
+    expect(next.closed).toBe(true);
   });
 });

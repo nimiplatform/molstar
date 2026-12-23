@@ -18,10 +18,10 @@ it.each(['redraw', 'reopen'])('waits for a pending screenshot preview on %s', as
   vi.useFakeTimers();
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const didDraw = new Subject<void>();
-  let finish!: () => void;
-  const getPreview = vi.fn(() => new Promise<void>((resolve) => (finish = resolve)));
+  const getPreview = vi.fn();
+  const viewportScreenshot = { behaviors: {}, getPreview, isPreviewing: false };
   const plugin = {
-    helpers: { viewportScreenshot: { behaviors: {}, getPreview } },
+    helpers: { viewportScreenshot },
     canvas3d: { didDraw },
     events: { canvas3d: {} },
     state: { data: { behaviors: {} } },
@@ -31,6 +31,7 @@ it.each(['redraw', 'reopen'])('waits for a pending screenshot preview on %s', as
   try {
     act(() => root.render(<ScreenshotPreview plugin={plugin} />));
     expect(getPreview).toHaveBeenCalledTimes(1);
+    viewportScreenshot.isPreviewing = true;
     if (action === 'reopen') {
       act(() => root.render(null));
       act(() => root.render(<ScreenshotPreview plugin={plugin} />));
@@ -40,10 +41,9 @@ it.each(['redraw', 'reopen'])('waits for a pending screenshot preview on %s', as
     }
     await vi.advanceTimersByTimeAsync(500);
     expect(getPreview).toHaveBeenCalledTimes(1);
-    finish();
+    viewportScreenshot.isPreviewing = false;
     await vi.advanceTimersByTimeAsync(500);
     expect(getPreview).toHaveBeenCalledTimes(2);
-    finish();
   } finally {
     act(() => root.unmount());
   }

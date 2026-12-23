@@ -3,6 +3,7 @@
  *
  * @author David Sehnal <david.sehnal@gmail.com>
  * @author Alexander Rose <alexander.rose@weirdbyte.de>
+ * @author snowzane <eric.3126@gmail.com>
  */
 
 import { produce } from '@molstar/core/util/produce';
@@ -265,6 +266,7 @@ export class PluginContext {
     for (const s of this.canvasSubs) s.unsubscribe();
     this.canvasSubs = [];
     removeRepresentationsFromCanvas(this, canvas3d);
+    this.helpers.viewportScreenshot?.dispose();
     (this.canvas3d as Canvas3D | undefined) = undefined;
     (this.canvas3dContext as Canvas3DContext | undefined) = undefined;
     (this.helpers.viewportScreenshot as ViewportScreenshotHelper | undefined) = undefined;
@@ -779,6 +781,7 @@ export class PluginContext {
     this.managers.markdownExtensions.audio.dispose();
     this.animationLoop.dispose();
     this.commands.dispose();
+    this.helpers.viewportScreenshot?.dispose();
     this.canvas3d?.dispose();
     if (!options?.doNotDisposeCanvas3DContext) {
       this.canvas3dContext?.dispose(options);
