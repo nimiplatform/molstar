@@ -25,15 +25,17 @@ export interface ScreenshotPreviewProps {
   customBackground?: string;
 }
 
+// Closing the panel unmounts the preview, but its helper still owns the in-flight WebGPU read.
+const previewsInFlight = new WeakSet<ViewportScreenshotHelper>();
+
 const _ScreenshotPreview = (props: ScreenshotPreviewProps) => {
   const { plugin, cropFrameColor, suspend, customBackground, borderColor, borderWidth } = props;
 
   const helper = plugin.helpers.viewportScreenshot;
   const [canvas, setCanvas] = useState<HTMLCanvasElement | null>(null);
-  const drawing = useRef(false);
 
   useEffect(() => {
-    if (!canvas || suspend) return;
+    if (!canvas || !helper || suspend) return;
     let isDirty = true;
     const subs: Subscription[] = [];
 
@@ -44,13 +46,13 @@ const _ScreenshotPreview = (props: ScreenshotPreviewProps) => {
 
     // A second read on the same WebGPU preview pass supersedes the first. Keep changes for the next tick.
     const preview = async () => {
-      if (!isDirty || drawing.current) return;
-      drawing.current = true;
+      if (!isDirty || previewsInFlight.has(helper)) return;
+      previewsInFlight.add(helper);
       isDirty = false;
       try {
         await drawPreview(plugin, helper, canvas, customBackground, borderColor, borderWidth);
       } finally {
-        drawing.current = false;
+        previewsInFlight.delete(helper);
       }
     };
     const interval = setInterval(preview, 1000 / 8);
@@ -60,8 +62,8 @@ const _ScreenshotPreview = (props: ScreenshotPreviewProps) => {
     subscribe(plugin.state.data.behaviors.isUpdating, (v) => {
       if (!v) isDirty = true;
     });
-    subscribe(helper?.behaviors.values, () => (isDirty = true));
-    subscribe(helper?.behaviors.cropParams, () => (isDirty = true));
+    subscribe(helper.behaviors.values, () => (isDirty = true));
+    subscribe(helper.behaviors.cropParams, () => (isDirty = true));
 
     let resizeObserver: any = void 0;
     if (typeof ResizeObserver !== 'undefined') {
@@ -102,16 +104,14 @@ declare const ResizeObserver: any;
 
 async function drawPreview(
   plugin: PluginContext,
-  helper: ViewportScreenshotHelper | undefined,
+  helper: ViewportScreenshotHelper,
   target: HTMLCanvasElement,
   customBackground?: string,
   borderColor?: string,
   borderWidth?: number,
 ) {
   const task = Task.create('Render Screenshot', async (runtime) => {
-    if (!helper) return;
-
-    const p = await helper.getPreview(runtime)!;
+    const p = await helper.getPreview(runtime);
     if (!p) return;
 
     const ctx = target.getContext('2d');

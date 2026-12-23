@@ -1,4 +1,3 @@
-# Mol* 3D Molecular Workbench 6.0.1 for Nimi
+# Mol* 3D Molecular Workbench 6.0.2 for Nimi
 
-Opening the screenshot panel on a WebGPU device could cause a preview error, even on an empty canvas. The preview now
-finishes drawing before it picks up the latest changes.
+Fixed a WebGPU preview error when closing and reopening the screenshot panel while the previous image was still drawing.
