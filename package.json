@@ -8,7 +8,7 @@
     "url": "https://github.com/molstar/molstar.git"
   },
   "bugs": {
-    "url": "https://github.com/molstar/molstar/issues"
+    "url": "https://github.com/nimiplatform/molstar/issues"
   },
   "engines": {
     "node": ">=22.13.0"
